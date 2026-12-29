@@ -1350,8 +1350,6 @@ ExecuteAction (
     case ACTION_ONESHOT:
       ShowSystemInfoModal ();
       return EFI_SUCCESS;
-    case ACTION_RETIRED:
-      return EFI_UNSUPPORTED;  /* A/B slot switching removed in single-slot mode */
     case ACTION_CDC:
       DoCdcTest ();
       return EFI_SUCCESS;
