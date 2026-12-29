@@ -496,9 +496,7 @@ UfsQueryAttr (
     return EFI_DEVICE_ERROR;
   }
 
-  if (!IsWrite) {
-    *Value = (UINT8)(SwapBytes32 (QueryResp->Tsf.Value) & 0xFFU);
-  }
+  *Value = (UINT8)(SwapBytes32 (QueryResp->Tsf.Value) & 0xFFU);
   return EFI_SUCCESS;
 }
 
