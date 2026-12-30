@@ -1,0 +1,114 @@
+diff --git a/DarwinBootPkg/Driver/DarwinBoot.c b/DarwinBootPkg/Driver/DarwinBoot.c
+index 88d8d89..71d11bd 100644
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -14,6 +14,7 @@
+ #include <Protocol/Decompress.h>
+ #include <Protocol/LoadedImage.h>
+ #include <Protocol/GraphicsOutput.h>
++#include <Protocol/SerialIo.h>
+ #include <Protocol/SimpleFileSystem.h>
+ #include "BootArgs.h"
+ #include "BootVideo.h"
+@@ -22,6 +23,63 @@
+ #include "MemoryWindow.h"
+ #include "LoaderInputs.h"
+ 
++//
++// Diagnostic serial mirror: the silent firmware has no ConOut device attached
++// to the USB CDC-ACM port, so Print() output would otherwise be discarded.
++// Mirror every DARWINBOOT line to EFI_SERIAL_IO_PROTOCOL when one exists.
++//
++STATIC EFI_SERIAL_IO_PROTOCOL  *mLogSerial;
++STATIC BOOLEAN                  mLogSerialProbed;
++
++STATIC
++VOID
++DarwinLog (
++  IN CONST CHAR16  *Format,
++  ...
++  )
++{
++  VA_LIST  Marker;
++  CHAR16   Wide[512];
++  CHAR8    Narrow[512];
++  UINTN    Index;
++  UINTN    Count;
++  UINTN    Size;
++  EFI_STATUS  Status;
++
++  if (!mLogSerialProbed) {
++    mLogSerialProbed = TRUE;
++    if (EFI_ERROR (gBS->LocateProtocol (&gEfiSerialIoProtocolGuid, NULL, (VOID **)&mLogSerial))) {
++      mLogSerial = NULL;
++    }
++  }
++  if (mLogSerial == NULL) {
++    return;
++  }
++
++  VA_START (Marker, Format);
++  UnicodeVSPrint (Wide, sizeof (Wide), Format, Marker);
++  VA_END (Marker);
++
++  for (Index = 0, Count = 0; (Wide[Index] != L'\0') && (Count + 2 < sizeof (Narrow)); Index++) {
++    if (Wide[Index] == L'\n') {
++      Narrow[Count++] = '\r';
++      Narrow[Count++] = '\n';
++    } else if (Wide[Index] < 0x80) {
++      Narrow[Count++] = (CHAR8)Wide[Index];
++    } else {
++      Narrow[Count++] = '?';
++    }
++  }
++
++  Size = Count;
++  if (Size != 0) {
++    Status = mLogSerial->Write (mLogSerial, &Size, Narrow);
++    (VOID)Status;
++  }
++}
++
++#define Print  DarwinLog
++
+ #define WINDOW_SIZE  SIZE_256MB
+ // Align the physical kernel load base to 32 MiB (ARM_TT_L2_SIZE for 16 KiB pages,
+ // a multiple of 2 MiB for 4 KiB pages) so TTBR1 L2 block mappings match gVirtBase.
+@@ -1514,6 +1572,16 @@ Boot (
+   Print (L"DARWINBOOT: video base=0x%lx display=%lu row=%lu width=%lu height=%lu depth=%lu\n",
+          Video[0], Video[1], Video[2], Video[3], Video[4], Video[5]);
+   Print (L"DARWINBOOT: command line: %a\n", CommandLine);
++  Print (L"DARWINBOOT: EL=%lu SCTLR_EL1=0x%lx TCR_EL1=0x%lx MMFR0=0x%lx PFR0=0x%lx\n",
++         DarwinCurrentEl () >> 2, READ_SYSREG (sctlr_el1), READ_SYSREG (tcr_el1),
++         READ_SYSREG (id_aa64mmfr0_el1), READ_SYSREG (id_aa64pfr0_el1));
++  Print (L"DARWINBOOT: hand-off entry=0x%lx va=0x%lx pa=0x%lx args=0x%lx head=0x%lx\n",
++         Address + Kernel.Entry - Kernel.Base, Kernel.Base, Address, ArgsAddress, HeadSize);
++  Print (L"DARWINBOOT: entry words %08x %08x %08x %08x\n",
++         ReadUnaligned32 ((CONST UINT32 *)(UINTN)(Address + Kernel.Entry - Kernel.Base)),
++         ReadUnaligned32 ((CONST UINT32 *)(UINTN)(Address + Kernel.Entry - Kernel.Base + 4)),
++         ReadUnaligned32 ((CONST UINT32 *)(UINTN)(Address + Kernel.Entry - Kernel.Base + 8)),
++         ReadUnaligned32 ((CONST UINT32 *)(UINTN)(Address + Kernel.Entry - Kernel.Base + 12)));
+   Print (L"DARWINBOOT: inputs validated; exiting boot services\n");
+ 
+   //
+@@ -1597,6 +1665,8 @@ Boot (
+     }
+     Status = gBS->ExitBootServices (mImage, Key);
+     if (!EFI_ERROR (Status)) {
++      Print (L"DARWINBOOT: EBS ok attempt=%lu window=0x%lx head=0x%lx\n",
++             (UINT64)Attempt, (UINT64)WindowSize, (UINT64)HeadSize);
+       if (Excluded == NULL) {
+         DarwinEnter (ArgsAddress, Address + Kernel.Entry - Kernel.Base, Address, WindowSize, Video[0], Video[2] * Video[4]);
+         CpuDeadLoop ();
+diff --git a/DarwinBootPkg/Driver/DarwinBoot.inf b/DarwinBootPkg/Driver/DarwinBoot.inf
+index 4d403b8..65e79b1 100644
+--- a/DarwinBootPkg/Driver/DarwinBoot.inf
++++ b/DarwinBootPkg/Driver/DarwinBoot.inf
+@@ -38,6 +38,7 @@
+   gEfiGraphicsOutputProtocolGuid ## CONSUMES
+   gEfiBlockIoProtocolGuid ## SOMETIMES_CONSUMES
+   gEfiDecompressProtocolGuid ## SOMETIMES_CONSUMES
++  gEfiSerialIoProtocolGuid ## SOMETIMES_CONSUMES
+ 
+ [Guids]
+   gEfiFileInfoGuid
