@@ -29,7 +29,10 @@
   INF FatPkg/EnhancedFatDxe/Fat.inf
   INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
 
-  # UniXNU 启动链（vendor_boot FAT RAM 盘 + DarwinBoot LZMA + UniXNU 启动器）
+  # UniXNU 启动链（UniXNU 启动器 + DarwinBoot LZMA；载荷改从 ESP \EFI\UniXNU 读取）
+  INF UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
+  INF DarwinBootPkg/Driver/DarwinBoot.inf
+  INF UniXNUPkg/Application/UniXNU/UniXNU.inf
 
   # TB710FU 自有驱动（SPMI 按键、Ramoops、GOP 显示、触控、电池、面板电源、槽位、UFS 兜底、CDC）
   INF tb710fuPkg/Drivers/Tb710fuKeyInputDxe/Tb710fuKeyInputDxe.inf

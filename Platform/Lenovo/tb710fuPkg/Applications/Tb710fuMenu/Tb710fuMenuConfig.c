@@ -31,6 +31,7 @@ STATIC CONST CHAR8  *mDefaultId[] = {
   "diag",
   "reboot",
   "shutdown",
+  "xnu",
 };
 
 STATIC CONST CHAR16  *mDefaultTitle[] = {
@@ -44,6 +45,7 @@ STATIC CONST CHAR16  *mDefaultTitle[] = {
   L"串口诊断",
   L"重启设备",
   L"关机",
+  L"UniXNU macOS",
 };
 
 STATIC CONST CHAR16  *mDefaultSub[] = {
@@ -57,6 +59,7 @@ STATIC CONST CHAR16  *mDefaultSub[] = {
   L"经 CDC 输出诊断；串口可输 fastbootd 等命令",
   L"热重启，保留当前的槽位设置",
   L"断电关机，需长按电源键重新开机",
+  L"经 DarwinBoot 交棒 UniXNU macOS 内核",
 };
 
 STATIC
@@ -126,17 +129,25 @@ MapAction (
       (AsciiStrCmp (Action, "switch") == 0)) {
     return TB710FU_ACTION_PERMANENT;
   }
-  if ((AsciiStrCmp (Action, "exit") == 0) || (AsciiStrCmp (Action, "boot") == 0)) {
+  if (AsciiStrCmp (Action, "exit") == 0) {
+    return TB710FU_ACTION_UNIXNU;
+  }
+  if (AsciiStrCmp (Action, "boot") == 0) {
     return TB710FU_ACTION_BOOT;
   }
 
   // 没有 action 时按 type/id 推断
-  if ((AsciiStrCmp (Type, "xnu") == 0) || (AsciiStrCmp (Type, "linux") == 0) ||
-      (AsciiStrCmp (Type, "efi") == 0)) {
+  if (AsciiStrCmp (Type, "xnu") == 0) {
+    return TB710FU_ACTION_UNIXNU;
+  }
+  if ((AsciiStrCmp (Type, "linux") == 0) || (AsciiStrCmp (Type, "efi") == 0)) {
     return TB710FU_ACTION_BOOT;
   }
-  if ((AsciiStrCmp (Id, "xnu") == 0) || (AsciiStrCmp (Id, "boot") == 0) ||
-      (AsciiStrCmp (Id, "system") == 0)) {
+  if ((AsciiStrCmp (Id, "xnu") == 0) || (AsciiStrCmp (Id, "macos") == 0)) {
+    return TB710FU_ACTION_UNIXNU;
+  }
+  if ((AsciiStrCmp (Id, "boot") == 0) || (AsciiStrCmp (Id, "system") == 0) ||
+      (AsciiStrCmp (Id, "linux") == 0)) {
     return TB710FU_ACTION_BOOT;
   }
   if (AsciiStrCmp (Id, "android") == 0) {
@@ -540,11 +551,11 @@ Tb710fuMenuDefaultItems (
 {
   UINTN  Index;
 
-  for (Index = 0; Index < 11; Index++) {
+  for (Index = 0; Index < ARRAY_SIZE (mDefaultId); Index++) {
     CopyAsciiField (Items[Index].Id, sizeof (Items[Index].Id), mDefaultId[Index]);
     UnicodeSPrint (Items[Index].Title, sizeof (Items[Index].Title), L"%s", mDefaultTitle[Index]);
     UnicodeSPrint (Items[Index].Sub, sizeof (Items[Index].Sub), L"%s", mDefaultSub[Index]);
     Items[Index].Action = (TB710FU_MENU_ACTION)Index;
   }
-  *Count = 11;
+  *Count = ARRAY_SIZE (mDefaultId);
 }

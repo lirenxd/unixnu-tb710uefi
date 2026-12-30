@@ -43,6 +43,7 @@
 #include "Tb710fuMenuUi.h"
 
 #define ACTION_BOOT        TB710FU_ACTION_BOOT
+#define ACTION_UNIXNU      TB710FU_ACTION_UNIXNU
 #define ACTION_PERMANENT   TB710FU_ACTION_PERMANENT
 #define ACTION_FASTBOOTD   TB710FU_ACTION_FASTBOOTD
 #define ACTION_FASTBOOT    TB710FU_ACTION_FASTBOOT
@@ -80,6 +81,7 @@ STATIC UINT8                         mSerialLine[64];
 STATIC UINTN                         mSerialLineLen;
 STATIC BOOLEAN                       mSerialPolling;
 STATIC BOOLEAN                       mSerialRequestedBoot;
+STATIC BOOLEAN                       mSerialRequestedUnixnu;
 STATIC BOOLEAN                       mSerialRequestedAndroid;
 STATIC BOOLEAN                       mAndroidHandoffRequested;
 
@@ -383,6 +385,8 @@ ActionShortLabel (
   )
 {
   switch (Action) {
+    case ACTION_UNIXNU:
+      return L"macOS";
     case ACTION_BOOT:
       return L"Linux";
     case ACTION_PERMANENT:
@@ -410,12 +414,12 @@ GetCardAction (
   )
 {
   STATIC CONST TB710FU_MENU_ACTION  Page0[6] = {
+    ACTION_UNIXNU,
     ACTION_BOOT,
     ACTION_PERMANENT,
     ACTION_FASTBOOT,
     ACTION_OPEN_TOOLS,
-    ACTION_REBOOT,
-    ACTION_SHUTDOWN
+    ACTION_REBOOT
   };
   STATIC CONST TB710FU_MENU_ACTION  Page1[6] = {
     ACTION_FASTBOOTD,
@@ -441,63 +445,66 @@ BuildPageCards (
   BOOLEAN  SlotAIsAndroid = mAndroidHandoffReady;
 
   if (mUiState.ActivePage == 0) {
-    // 0: UniXNU
+    // 0: UniXNU macOS — return EFI_SUCCESS so the launcher hands back to BDS,
+    // which then boots the firmware-registered UniXNU option (DarwinBoot).
     UnicodeSPrint (mSubBuf[0], sizeof (mSubBuf[0]), L"%s",
-                   (mDefaultAction == ACTION_BOOT) ? L"就绪 · 默认启动" : L"就绪 · 启动系统");
-    mUiState.Cards[0].Title     = L"Linux";
+                   (mDefaultAction == ACTION_UNIXNU) ? L"就绪 · 默认启动" : L"就绪 · 启动 macOS");
+    mUiState.Cards[0].Title     = L"macOS";
     mUiState.Cards[0].Subtitle  = mSubBuf[0];
     mUiState.Cards[0].Icon      = UI_ICON_UNIXNU;
     mUiState.Cards[0].IconColor = UI_COLOR_ACCENT_SOFT;
     mUiState.Cards[0].Tone      = UI_STATUS_READY;
     mUiState.Cards[0].Available = TRUE;
 
-    // 1: Android — direct handoff to the stock Android Image loaded from ESP \EFI\TB710FU\ANDROID.IMG
-    if (mAndroidHandoffReady) {
-      UnicodeSPrint (mSubBuf[1], sizeof (mSubBuf[1]), L"就绪 · 启动安卓");
-    } else {
-      UnicodeSPrint (mSubBuf[1], sizeof (mSubBuf[1]), L"不可用 · 未检出安卓");
-    }
-    mUiState.Cards[1].Title     = L"Android";
+    // 1: Linux — ESP GRUB loads the Arch kernel/initrd/DTB
+    UnicodeSPrint (mSubBuf[1], sizeof (mSubBuf[1]), L"%s",
+                   (mDefaultAction == ACTION_BOOT) ? L"就绪 · 默认启动" : L"就绪 · 启动 Linux");
+    mUiState.Cards[1].Title     = L"Linux";
     mUiState.Cards[1].Subtitle  = mSubBuf[1];
-    mUiState.Cards[1].Icon      = UI_ICON_ANDROID;
-    mUiState.Cards[1].IconColor = UI_COLOR_OK;
-    mUiState.Cards[1].Tone      = mAndroidHandoffReady ? UI_STATUS_READY : UI_STATUS_DIM;
-    mUiState.Cards[1].Available = mAndroidHandoffReady;
+    mUiState.Cards[1].Icon      = UI_ICON_UNIXNU;
+    mUiState.Cards[1].IconColor = UI_COLOR_CYAN;
+    mUiState.Cards[1].Tone      = UI_STATUS_READY;
+    mUiState.Cards[1].Available = TRUE;
 
-    // 2: Fastboot (Bootloader)
-    UnicodeSPrint (mSubBuf[2], sizeof (mSubBuf[2]), L"%s", mSlotOk ? L"就绪 · 引导器模式" : L"不可用 · 无分区表");
-    mUiState.Cards[2].Title     = L"Fastboot";
+    // 2: Android — direct handoff to the stock Android Image loaded from ESP \EFI\TB710FU\ANDROID.IMG
+    if (mAndroidHandoffReady) {
+      UnicodeSPrint (mSubBuf[2], sizeof (mSubBuf[2]), L"%s",
+                     (mDefaultAction == ACTION_PERMANENT) ? L"就绪 · 默认启动" : L"就绪 · 启动安卓");
+    } else {
+      UnicodeSPrint (mSubBuf[2], sizeof (mSubBuf[2]), L"不可用 · 未检出安卓");
+    }
+    mUiState.Cards[2].Title     = L"Android";
     mUiState.Cards[2].Subtitle  = mSubBuf[2];
-    mUiState.Cards[2].Icon      = UI_ICON_FASTBOOT;
-    mUiState.Cards[2].IconColor = UI_COLOR_INDIGO;
-    mUiState.Cards[2].Tone      = mSlotOk ? UI_STATUS_READY : UI_STATUS_DIM;
-    mUiState.Cards[2].Available = mSlotOk;
+    mUiState.Cards[2].Icon      = UI_ICON_ANDROID;
+    mUiState.Cards[2].IconColor = UI_COLOR_OK;
+    mUiState.Cards[2].Tone      = mAndroidHandoffReady ? UI_STATUS_READY : UI_STATUS_DIM;
+    mUiState.Cards[2].Available = mAndroidHandoffReady;
 
-    // 3: 高级工具（第二排顺序：高级菜单、重启、关机）
-    UnicodeSPrint (mSubBuf[3], sizeof (mSubBuf[3]), L"EDL · Fastbootd · 信息 · 串口");
-    mUiState.Cards[3].Title     = L"高级工具";
+    // 3: Fastboot (Bootloader)
+    UnicodeSPrint (mSubBuf[3], sizeof (mSubBuf[3]), L"%s", mSlotOk ? L"就绪 · 引导器模式" : L"不可用 · 无分区表");
+    mUiState.Cards[3].Title     = L"Fastboot";
     mUiState.Cards[3].Subtitle  = mSubBuf[3];
-    mUiState.Cards[3].Icon      = UI_ICON_TOOLS;
-    mUiState.Cards[3].IconColor = UI_COLOR_CYAN;
-    mUiState.Cards[3].Tone      = UI_STATUS_READY;
-    mUiState.Cards[3].Available = TRUE;
+    mUiState.Cards[3].Icon      = UI_ICON_FASTBOOT;
+    mUiState.Cards[3].IconColor = UI_COLOR_INDIGO;
+    mUiState.Cards[3].Tone      = mSlotOk ? UI_STATUS_READY : UI_STATUS_DIM;
+    mUiState.Cards[3].Available = mSlotOk;
 
-    // 4: 重启
-    UnicodeSPrint (mSubBuf[4], sizeof (mSubBuf[4]), L"就绪 · 热重启设备");
-    mUiState.Cards[4].Title     = L"重启";
+    // 4: 高级工具（第二排顺序：高级菜单、重启；关机在高级工具页）
+    UnicodeSPrint (mSubBuf[4], sizeof (mSubBuf[4]), L"EDL · Fastbootd · 信息 · 串口");
+    mUiState.Cards[4].Title     = L"高级工具";
     mUiState.Cards[4].Subtitle  = mSubBuf[4];
-    mUiState.Cards[4].Icon      = UI_ICON_REBOOT;
-    mUiState.Cards[4].IconColor = UI_COLOR_CORAL;
+    mUiState.Cards[4].Icon      = UI_ICON_TOOLS;
+    mUiState.Cards[4].IconColor = UI_COLOR_CYAN;
     mUiState.Cards[4].Tone      = UI_STATUS_READY;
     mUiState.Cards[4].Available = TRUE;
 
-    // 5: 关机（Recovery 已废止）
-    UnicodeSPrint (mSubBuf[5], sizeof (mSubBuf[5]), L"%s", L"就绪 · 断电关机");
-    mUiState.Cards[5].Title     = L"关机";
+    // 5: 重启（关机在高级工具页）
+    UnicodeSPrint (mSubBuf[5], sizeof (mSubBuf[5]), L"就绪 · 热重启设备");
+    mUiState.Cards[5].Title     = L"重启";
     mUiState.Cards[5].Subtitle  = mSubBuf[5];
-    mUiState.Cards[5].Icon      = UI_ICON_SHUTDOWN;
-    mUiState.Cards[5].IconColor = UI_COLOR_WARN;
-    mUiState.Cards[5].Tone      = UI_STATUS_WARN;
+    mUiState.Cards[5].Icon      = UI_ICON_REBOOT;
+    mUiState.Cards[5].IconColor = UI_COLOR_CORAL;
+    mUiState.Cards[5].Tone      = UI_STATUS_READY;
     mUiState.Cards[5].Available = TRUE;
   } else {
     // Page 1: 高级工具与电源管理
@@ -1335,6 +1342,10 @@ ExecuteAction (
   )
 {
   switch (Action) {
+    case ACTION_UNIXNU:
+      /* Returning EFI_SUCCESS exits MENU.EFI; the first-stage launcher then
+       * returns to BDS, which boots UniXNUDxe's firmware boot option. */
+      return EFI_SUCCESS;
     case ACTION_BOOT:
       return BootEspLinux ();
     case ACTION_PERMANENT:
@@ -1372,9 +1383,13 @@ SerialDispatch (
   )
 {
   if ((AsciiStrCmp (Command, "help") == 0) || (AsciiStrCmp (Command, "?") == 0)) {
-    SerialPrint ("commands: boot | android | fastbootd | fastboot | recovery | edl | diag | slot | reboot | shutdown | help\r\n");
+    SerialPrint ("commands: xnu | macos | boot | linux | android | fastbootd | fastboot | recovery | edl | diag | slot | reboot | shutdown | help\r\n");
     return FALSE;
-  } else if ((AsciiStrCmp (Command, "boot") == 0) || (AsciiStrCmp (Command, "xnu") == 0)) {
+  } else if ((AsciiStrCmp (Command, "xnu") == 0) || (AsciiStrCmp (Command, "macos") == 0)) {
+    SerialPrint ("booting UniXNU macOS...\r\n");
+    mSerialRequestedUnixnu = TRUE;
+    return FALSE;
+  } else if ((AsciiStrCmp (Command, "boot") == 0) || (AsciiStrCmp (Command, "linux") == 0)) {
     SerialPrint ("booting ESP Linux...\r\n");
     mSerialRequestedBoot = TRUE;
     return FALSE;
@@ -1497,24 +1512,31 @@ ResolveConfiguredDefault (
     return ACTION_BOOT;
   }
 
+  if ((AsciiStrCmp (mMenuConfig.DefaultId, "xnu") == 0) ||
+      (AsciiStrCmp (mMenuConfig.DefaultId, "macos") == 0))
+  {
+    *DefaultPage = 0;
+    *DefaultCard = 0;
+    return ACTION_UNIXNU;
+  }
+  if (AsciiStrCmp (mMenuConfig.DefaultId, "linux") == 0) {
+    *DefaultPage = 0;
+    *DefaultCard = 1;
+    return ACTION_BOOT;
+  }
   if ((AsciiStrCmp (mMenuConfig.DefaultId, "android") == 0) ||
       (AsciiStrCmp (mMenuConfig.DefaultId, "permanent") == 0))
   {
     *DefaultPage = 0;
-    *DefaultCard = 1;
+    *DefaultCard = 2;
     return ACTION_PERMANENT;
   }
   if ((AsciiStrCmp (mMenuConfig.DefaultId, "fastboot") == 0) ||
       (AsciiStrCmp (mMenuConfig.DefaultId, "bootloader") == 0))
   {
     *DefaultPage = 0;
-    *DefaultCard = 2;
-    return ACTION_FASTBOOT;
-  }
-  if (AsciiStrCmp (mMenuConfig.DefaultId, "recovery") == 0) {
-    *DefaultPage = 0;
     *DefaultCard = 3;
-    return ACTION_RECOVERY;
+    return ACTION_FASTBOOT;
   }
   if (AsciiStrCmp (mMenuConfig.DefaultId, "fastbootd") == 0) {
     *DefaultPage = 1;
@@ -1532,13 +1554,16 @@ ResolveConfiguredDefault (
   for (Idx = 0; Idx < mMenuConfig.Count; Idx++) {
     if (AsciiStrCmp (mMenuConfig.Items[Idx].Id, mMenuConfig.DefaultId) == 0) {
       TB710FU_MENU_ACTION  Act = mMenuConfig.Items[Idx].Action;
-      if (Act == ACTION_PERMANENT) {
+      if (Act == ACTION_UNIXNU) {
+        *DefaultPage = 0;
+        *DefaultCard = 0;
+      } else if (Act == ACTION_BOOT) {
         *DefaultPage = 0;
         *DefaultCard = 1;
-      } else if (Act == ACTION_FASTBOOT) {
+      } else if (Act == ACTION_PERMANENT) {
         *DefaultPage = 0;
         *DefaultCard = 2;
-      } else if (Act == ACTION_RECOVERY) {
+      } else if (Act == ACTION_FASTBOOT) {
         *DefaultPage = 0;
         *DefaultCard = 3;
       }
@@ -2038,6 +2063,7 @@ UefiMain (
   YesSelected          = FALSE;
   DangerConfirm        = FALSE;
   mSerialRequestedBoot = FALSE;
+  mSerialRequestedUnixnu = FALSE;
   mSerialRequestedAndroid = FALSE;
   mAndroidHandoffRequested = FALSE;
 
@@ -2157,6 +2183,12 @@ UefiMain (
           continue;
         }
 
+        if (PendingAction == ACTION_UNIXNU) {
+          mLastEdges = Now;
+          CleanupGraphics ();
+          return EFI_SUCCESS;
+        }
+
         if (PendingAction == ACTION_BOOT) {
           mLastEdges = Now;
           CleanupGraphics ();
@@ -2265,6 +2297,10 @@ UefiMain (
       BOOLEAN  SerialActive = FALSE;
       BOOLEAN  NeedRedraw   = FALSE;
       SerialPoll (&SerialActive, &NeedRedraw);
+      if (mSerialRequestedUnixnu) {
+        CleanupGraphics ();
+        return EFI_SUCCESS;
+      }
       if (mSerialRequestedBoot) {
         CleanupGraphics ();
         return BootEspLinux ();

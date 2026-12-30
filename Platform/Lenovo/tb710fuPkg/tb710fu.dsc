@@ -60,6 +60,7 @@
   gQcomPkgTokenSpaceGuid.PcdPlatformType|"LA"
 
   # UniXNU 日志二维码前缀
+  gUniXNUPkgTokenSpaceGuid.PcdUniXNUDeviceModel|"TB710FU"
 
   # 启用自研 UFS 驱动（发布 LUN4 BlockIo/DevicePath 以支持 ESP SimpleFileSystem 与 misc BCB；不切槽）
   gTb710fuPkgTokenSpaceGuid.PcdUfsEnableSelfInit|1
@@ -75,6 +76,7 @@
   DeviceBootManagerLib|tb710fuPkg/Library/DeviceBootManagerLib/DeviceBootManagerLib.inf
   MemoryMapLib|tb710fuPkg/Library/MemoryMapLib/MemoryMapLib.inf
   ConfigurationMapLib|tb710fuPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
+  UniXNULib|UniXNUPkg/Library/UniXNULib/UniXNULib.inf
   FdtLib|MdePkg/Library/BaseFdtLib/BaseFdtLib.inf
   QrEncoderLib|MsGraphicsPkg/Library/QrEncoderLib/QrEncoderLib.inf
   Tb710fuPmicLib|tb710fuPkg/Library/Tb710fuPmicLib/Tb710fuPmicLib.inf
@@ -84,6 +86,14 @@
 
 [Components]
   # UniXNU 启动链 + DarwinBoot（LZMA 内核解压）
+  # 载荷 FAT 放在 ESP 的 \EFI\UniXNU 下（单槽模式不再使用 UniXNURamDiskDxe / vendor_boot initrd）
+  UniXNUPkg/Application/UniXNU/UniXNU.inf
+  UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
+  DarwinBootPkg/Driver/DarwinBoot.inf {
+    <LibraryClasses>
+      NULL|MdeModulePkg/Library/LzmaCustomDecompressLib/LzmaCustomDecompressLib.inf
+      ExtractGuidedSectionLib|MdePkg/Library/DxeExtractGuidedSectionLib/DxeExtractGuidedSectionLib.inf
+  }
 
   # TB710FU 自有组件
   tb710fuPkg/Drivers/Tb710fuHandoffDxe/Tb710fuHandoffDxe.inf

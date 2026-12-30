@@ -359,6 +359,13 @@ UefiMain (
   ((UINT64 *)(UINTN)TB_ANDROID_REQ_ADDR)[2] = 0;
   Status = LoadEspImage (ImageHandle, L"\\EFI\\TB710FU\\MENU.EFI");
   LaunchAndroidFromRequest ();
+  if (Status == EFI_SUCCESS) {
+    /* MENU.EFI returned EFI_SUCCESS for the UniXNU (macOS) choice: hand
+     * control back to BDS so it boots the firmware-registered UniXNU boot
+     * option (UniXNUDxe) instead of falling through to GRUB. */
+    AsciiSPrint (Log, 0x100, "TB710FU_LAUNCHER: MENU.EFI chose UniXNU, return to BDS\n");
+    return EFI_SUCCESS;
+  }
 
   AsciiSPrint (Log, 0x100, "TB710FU_LAUNCHER: MENU.EFI returned %r, fallback BOOTAA64.EFI\n", Status);
   return LoadEspImage (ImageHandle, L"\\EFI\\BOOT\\BOOTAA64.EFI");
