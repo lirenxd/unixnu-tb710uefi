@@ -1,5 +1,5 @@
 diff --git a/DarwinBootPkg/Driver/DarwinBoot.c b/DarwinBootPkg/Driver/DarwinBoot.c
-index 88d8d89..509b3b9 100644
+index 88d8d89..ddfc84a 100644
 --- a/DarwinBootPkg/Driver/DarwinBoot.c
 +++ b/DarwinBootPkg/Driver/DarwinBoot.c
 @@ -14,6 +14,7 @@
@@ -113,7 +113,7 @@ index 88d8d89..509b3b9 100644
    if (ExcludedOffset == MAX_UINTN) {
      Status = AllocateWindow (&Kernel, WindowSize, &Address);
      Allocated = WindowSize;
-@@ -1514,6 +1604,16 @@ Boot (
+@@ -1514,7 +1604,29 @@ Boot (
    Print (L"DARWINBOOT: video base=0x%lx display=%lu row=%lu width=%lu height=%lu depth=%lu\n",
           Video[0], Video[1], Video[2], Video[3], Video[4], Video[5]);
    Print (L"DARWINBOOT: command line: %a\n", CommandLine);
@@ -128,17 +128,39 @@ index 88d8d89..509b3b9 100644
 +         ReadUnaligned32 ((CONST UINT32 *)(UINTN)(Address + Kernel.Entry - Kernel.Base + 8)),
 +         ReadUnaligned32 ((CONST UINT32 *)(UINTN)(Address + Kernel.Entry - Kernel.Base + 12)));
    Print (L"DARWINBOOT: inputs validated; exiting boot services\n");
++  {
++    CHAR16  Diag[96];
++
++    UnicodeSPrint (Diag, sizeof (Diag), L"WIN %lx @ %lx HEAD %lx", WindowSize, Address, HeadSize);
++    DiagDraw (Diag, 0);
++    UnicodeSPrint (Diag, sizeof (Diag), L"K VA %lx PA %lx EN %lx", Kernel.Base, Address, Address + Kernel.Entry - Kernel.Base);
++    DiagDraw (Diag, 1);
++    UnicodeSPrint (Diag, sizeof (Diag), L"ARGS %lx USED %lx EL %lu", ArgsAddress, Used, DarwinCurrentEl () >> 2);
++    DiagDraw (Diag, 2);
++    UnicodeSPrint (Diag, sizeof (Diag), L"SERIAL %s", (mLogSerial != NULL) ? L"OK" : L"NONE");
++    DiagDraw (Diag, 4);
++  }
  
    //
-@@ -1597,6 +1697,8 @@ Boot (
+   // The same facts in large type over the whole screen. The firmware's log
+@@ -1597,6 +1709,9 @@ Boot (
      }
      Status = gBS->ExitBootServices (mImage, Key);
      if (!EFI_ERROR (Status)) {
 +      Print (L"DARWINBOOT: EBS ok attempt=%lu window=0x%lx head=0x%lx\n",
 +             (UINT64)Attempt, (UINT64)WindowSize, (UINT64)HeadSize);
++      DiagDraw (L"EBS OK", 3);
        if (Excluded == NULL) {
          DarwinEnter (ArgsAddress, Address + Kernel.Entry - Kernel.Base, Address, WindowSize, Video[0], Video[2] * Video[4]);
          CpuDeadLoop ();
+@@ -1631,6 +1746,7 @@ Fail:
+   if (Map != NULL) { FreePool (Map); }
+   if (Address != 0) { gBS->FreePages (Address, EFI_SIZE_TO_PAGES (Allocated)); }
+   Print (L"DARWINBOOT: boot refused: %r; firmware retained\n", Status);
++  DiagDraw (L"BOOT REFUSED", 3);
+   return Status;
+ }
+ 
 diff --git a/DarwinBootPkg/Driver/DarwinBoot.inf b/DarwinBootPkg/Driver/DarwinBoot.inf
 index 4d403b8..65e79b1 100644
 --- a/DarwinBootPkg/Driver/DarwinBoot.inf
