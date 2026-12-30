@@ -57,6 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           git -C DarwinBoot apply --verbose "$PWD/unixnu-tb710uefi/Patches/0002-darwinboot-lzma-kernel.patch"
+          git -C DarwinBoot apply --verbose "$PWD/unixnu-tb710uefi/Patches/0006-darwinboot-serial-log.patch"
           git -C UniXNU apply --verbose "$PWD/unixnu-tb710uefi/Patches/0003-unixnu-menu-tools.patch" "$PWD/unixnu-tb710uefi/Patches/0005-unixnu-skip-second-menu.patch"
           rm -rf Mu-Silicium/DarwinBootPkg Mu-Silicium/UniXNUPkg
           cp -a DarwinBoot/DarwinBootPkg Mu-Silicium/DarwinBootPkg
