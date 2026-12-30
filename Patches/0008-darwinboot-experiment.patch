@@ -1,0 +1,79 @@
+diff --git a/DarwinBootPkg/Driver/DarwinBoot.c b/DarwinBootPkg/Driver/DarwinBoot.c
+index 98860de..9cc1b97 100644
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -86,6 +86,16 @@ DarwinLog (
+ 
+ #define Print  DarwinLog
+ 
++//
++// Diagnostic experiment switches (never set in a release build): kernel
++// arguments appended to the loader's command line, and /chosen values replaced
++// in the loader's copy of the device tree before the window is chosen.
++//
++#define DARWIN_EXPERIMENT_ARGS        " memory-outside=0 window-auto=0"
++#define DARWIN_EXPERIMENT_DRAM_BASE   0x00000008C0000000ULL
++#define DARWIN_EXPERIMENT_DRAM_SIZE   0x0000000140000000ULL
++#define DARWIN_EXPERIMENT_WINDOW_SIZE 0x0000000140000000ULL
++
+ #define WINDOW_SIZE  SIZE_256MB
+ // Align the physical kernel load base to 32 MiB (ARM_TT_L2_SIZE for 16 KiB pages,
+ // a multiple of 2 MiB for 4 KiB pages) so TTBR1 L2 block mappings match gVirtBase.
+@@ -898,6 +908,33 @@ PlaceImage (
+   Layout->Used = ALIGN_VALUE (Layout->Policy + PolicySize, SIZE_16KB) - Address;
+ }
+ 
++// Replaces the 8-byte value of a property found in the loader's tree copy by name. A property record is a 32-byte
++// zero-padded name, a 32-bit length and the value.
++STATIC
++VOID
++ExperimentTreeU64 (
++  CONST UINT8  *Tree,
++  UINTN        TreeSize,
++  CONST CHAR8  *Name,
++  UINT64       Value
++  )
++{
++  CHAR8   Key[32];
++  UINTN   Offset;
++  UINTN   Index;
++  UINT32  Length;
++
++  ZeroMem (Key, sizeof (Key));
++  for (Index = 0; (Index < sizeof (Key)) && (Name[Index] != 0); Index++) { Key[Index] = Name[Index]; }
++  for (Offset = 0; Offset + 36 <= TreeSize; Offset += 4) {
++    if (CompareMem (Tree + Offset, Key, sizeof (Key)) != 0) { continue; }
++    Length = ReadUnaligned32 ((CONST UINT32 *)(UINTN)(Tree + Offset + 32)) & 0x7fffffff;
++    if (Length != 8) { return; }
++    WriteUnaligned64 ((UINT64 *)(UINTN)(Tree + Offset + 36), Value);
++    return;
++  }
++}
++
+ // The table for free memory outside the window (MemoryWindow.h DarwinOutsideRanges): the property
+ // darwinboot-memory-outside of the flattened tree, whose value is empty (base, size) pairs. A property record is a
+ // 32-byte name, a 32-bit length and the value. FALSE when the tree has none or its value is not such a table.
+@@ -1319,6 +1356,23 @@ Boot (
+   StrCatS (TreePath, Length / sizeof (CHAR16) + 11, L".adt");
+   Status = ReadFile (Root, TreePath, SIZE_16MB, &Tree, &TreeSize);
+   if (EFI_ERROR (Status)) { goto Fail; }
++  {
++    STATIC CONST CHAR8  Extra[] = DARWIN_EXPERIMENT_ARGS;
++    UINTN               Used = 0;
++
++    while ((Used < sizeof (CommandLine)) && (CommandLine[Used] != 0)) { Used++; }
++    if (Used + (sizeof (Extra) - 1) < sizeof (CommandLine)) {
++      CopyMem (&CommandLine[Used], Extra, sizeof (Extra));
++      Print (L"DARWINBOOT: experiment args:%a\n", Extra);
++    } else {
++      Print (L"DARWINBOOT: experiment args did not fit at %lu\n", (UINT64)Used);
++    }
++    ExperimentTreeU64 (Tree, TreeSize, "dram-base", DARWIN_EXPERIMENT_DRAM_BASE);
++    ExperimentTreeU64 (Tree, TreeSize, "dram-size", DARWIN_EXPERIMENT_DRAM_SIZE);
++    ExperimentTreeU64 (Tree, TreeSize, "darwinboot-memory-size", DARWIN_EXPERIMENT_WINDOW_SIZE);
++    Print (L"DARWINBOOT: experiment tree: dram-base=0x%lx dram-size=0x%lx window=0x%lx\n",
++           (UINT64)DARWIN_EXPERIMENT_DRAM_BASE, (UINT64)DARWIN_EXPERIMENT_DRAM_SIZE, (UINT64)DARWIN_EXPERIMENT_WINDOW_SIZE);
++  }
+   Offset = 0;
+   RamdiskOffset = MAX_UINTN;
+   TrustCacheOffset = MAX_UINTN;
