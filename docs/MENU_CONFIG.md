@@ -1,92 +1,46 @@
-# 配置驱动的 UEFI 菜单
+# 双系统菜单
 
-UEFI 只负责“读配置、画菜单、执行动作”，菜单项本身来自固件配置，不再硬编码在代码里。
+系统组合由 `TB710FU_OS` 编译参数确定。`MENU.EFI` 先检查固件的系统及 RAM 标识，再从自身所在 ESP 打开文件。键盘、触摸、串口与超时共用所选系统的启动函数。按住任一音量键可取消倒计时。
 
-## 默认不显示
+| 条件 | 菜单行为 |
+| --- | --- |
+| Linux 版 | 默认指向 `\EFI\BOOT\BOOTAA64.EFI`，缺少 GRUB 时不倒计时 |
+| macOS 版 | 默认指向 `\EFI\UniXNU\unixnu.toml` 的 XNU 条目。没有 GRUB 回退 |
+| Android | 两版均使用 `\EFI\TB710FU\ANDROID.IMG` 和 ABL 交接的 DTB、initrd |
+| 所选系统返回或文件不可用 | 保持菜单，允许选择其他可用操作 |
+| 关机充电 | 在菜单里单独显示充电倒计时，不自动启动系统 |
 
-- 没有配置、或配置里 `[boot] timeout = 0`：直接返回 BDS 继续启动，不画菜单。
-- 开机时按住音量上或音量下：强制显示菜单（即使配置为 0）。
-- `timeout > 0`：显示菜单并倒计时。
-- `timeout < 0`：显示菜单并一直等待。
+## macOS 的 unixnu.toml
 
-这样正常开机不会看到菜单；需要维护时按住音量键即可。
+保留本机实际配置。`[boot]` 须有明确的 `default`，例如 `default = "xnu"`。对应 `[[entry]]` 的 `id` 必须匹配，`type = "xnu"`，允许启动，且不需要二次确认。使用 `path = "Payloads/kernel.macho"` 和 `initrd = "Payloads/scratch-data.img"`。`args` 是本机完整的 ASCII 内核命令行，连终止符上限 1024 字节。严禁用示例参数覆盖个人系统的 Data 布局。
 
-## 配置文件
+`timeout` 为零或负数时保持菜单，正数限制在 3 到 3600 秒。配置解析、默认项或文件检查失败时停止自动启动。`[kits] autoload = false` 适合单一的 TB710FU 引导目录。Linux 版不读取这些设置。
 
-路径固定为任意已发布 SimpleFileSystem 卷上的：
+## 插电启动
 
-```
-\EFI\UniXNU\unixnu.toml
-```
+第一级通过 PON 记录提示关机充电。菜单先检查设备树启动参数和带校验的 Android bootconfig，再决定是否允许倒计时。
 
-解析器只实现菜单需要的 TOML 子集：
+| 条件 | 操作 |
+| --- | --- |
+| 普通启动，或 PON 提示插电但 ABL 明确要求正常启动 | 沿用原系统倒计时和 [A 槽试启动保护](BOOT_TARGETS.md#试启动与确认) |
+| PON 提示插电，ABL 未指定、请求充电或交接数据校验失败，当前 USB 输入电压为 4–22 V | 先显示可操作的菜单。5 秒内无人操作且二次测量仍有供电，才进入关机充电 |
+| PON 和 ABL 都明确请求充电，但首次采样未就绪 | 在原有 5 秒内，约 1.5 秒和 3.5 秒时重试。取得有效供电读数后停止重试，倒计时结束再测一次 |
+| PON 提示插电，ABL 明确冲突、重试后仍无法确认供电或倒计时结束时已拔线 | 等待选择，不自动进入充电或启动系统。闲置 15 秒后调低背光，首次按键唤醒 |
 
-```toml
-version = 1
+倒计时内可按键、触摸或输入串口命令取消关机充电。入口将 PM8550B 的 USB_SNS_V_16 采样用作供电提示。每次测量切换通道后丢弃首笔，确认转换完成位已清零，再读取同一通道的第二笔。读数只用于判断是否有输入，不能据此判定 PD 档位。关机插线时如无法确认供电或到期时无法读取按键，菜单会暂停。带线重启缺少明确的 ABL 启动信息时，也可能看到这 5 秒倒计时。
 
-[boot]
-timeout = 0
-default = "boot"
+菜单顶栏刷新失败时可保留最近 15 秒内的电量和电压。充电标志及功率不沿用旧值。缓存不参与充电入口和拔线判断。
 
-[[entry]]
-id = "boot"
-title = "Boot UniXNU"
-type = "xnu"
+实机的插线重启和关机插线都可能返回 `abl=4`。此时只允许在 PON 提示插电且两次确认供电后进入充电界面，不能以此自动启动系统。串口 `fail` 字段只记录校验失败的环节。Android 交接仍执行原有校验。
 
-[[entry]]
-id = "fastbootd"
-title = "Fastbootd (A)"
-type = "action"
-action = "fastbootd"
+在关机充电界面按音量键或长按电源约 2 秒直接返回菜单，退出后不会自动倒计时。
 
-[[entry]]
-id = "fastboot"
-title = "Bootloader"
-type = "action"
-action = "fastboot"
+## 串口
 
-[[entry]]
-id = "recovery"
-title = "Recovery (A)"
-type = "action"
-action = "recovery"
+菜单输出 `ENTRY` 记录。`pon` 是充电标志。`abl` 的 0–4 分别表示未指定、正常、充电、冲突、无效。`valid=1` 表示取到 `usb_mv` 读数，`valid=0` 表示未测量或读取失败。`path` 的 0–2 分别表示正常流程、等待选择、充电倒计时。`timeout_ms` 表示倒计时总长，0 表示无剩余计时。串口连接本身不影响判断。
 
-[[entry]]
-id = "edl"
-title = "EDL 9008"
-type = "action"
-action = "edl"
-```
+`abl=4` 时查看 `fail`，只记录失败环节。`handoff` 表示第一级未发布 DTB，`ranges` 表示引导区间无效，`dtb_crc` 或 `initrd_crc` 表示相应校验失败，`fdt`、`chosen`、`property`、`bootconfig` 和 `bootargs` 分别对应设备树头、启动节点、属性读取、bootconfig 校验或解析、启动参数解析。此时菜单不采样 USB，不能由 `valid=0` 推断已拔线。
 
-支持的 `type`：`xnu`、`linux`、`efi`（都按“继续当前启动链”处理）、`action`。
-`action` 支持：
+`boot` 执行编译选定的第二系统。macOS 版还接受 `macos`、`xnu`，Linux 版接受 `linux`。`android` 进入安卓交接。`slot` 和 `diag` 为只读诊断。维护命令见[启动目标](BOOT_TARGETS.md)。
 
-| action | 行为 |
-|---|---|
-| `boot` / `exit` | 返回 BDS 继续启动 |
-| `android` / `permanent` / `switch` | 永久切到安卓槽并重启（开机后由安卓模块切回） |
-| `fastbootd` | 先写 BCB `boot-fastboot`，成功后再切 A 槽 |
-| `fastboot` / `bootloader` | 只写 BCB `bootonce-bootloader`，不改 GPT |
-| `recovery` | 先写 BCB `boot-recovery` + `recovery\n`，成功后再切 A 槽 |
-| `edl` / `9008` | SCM `TZ_FORCE_DLOAD`；失败时留在菜单，不再假装平台复位可用 |
-| `slot` / `info` | 槽位信息 |
-| `diag` / `cdc` | 串口诊断 |
-| `reset` / `reboot` | 热重启 |
-| `shutdown` / `poweroff` | 关机 |
-
-`enabled = false` 可隐藏某一项。
-
-`[boot] default` 指向某个 `entry.id`，超时后执行该菜单项的动作；找不到时回退到第一项。
-`timeout = 0`：默认隐藏菜单，也不自动执行；`timeout < 0`：显示菜单并一直等待按键。
-强制显示（按住音量键）但配置没写 timeout 时同样一直等待，不使用任何内置兜底秒数。
-
-## 标题与字库
-
-内置中文标题覆盖所有动作；配置里的 `title` 如果是纯 ASCII，会原样显示。
-中文 `title` 需要重新生成字库（`Scripts/gen_chinese_font.py` 只收录源码里出现过的字符），
-所以当前建议配置标题用英文，副标题继续用内置中文说明。
-
-## 与 UniXNU 的关系
-
-字段名与 UniXNU 的 `[[entry]]` 一致，但这里只消费菜单子集；`path`、`args`、`confirm`、
-`[[driver]]` 等由 UniXNU 自己的启动管理器处理。UEFI 不尝试解释或执行它们。
+旧的固件配置菜单记录见[上游原文](https://github.com/limingerf/unixnu-tb710uefi/blob/76d7a530c90ce948c91e8deb050ccaf1cfb53942/docs/MENU_CONFIG.md)。

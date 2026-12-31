@@ -25,17 +25,17 @@
 - `vbat_sns_qbg` 的设备树属性：`qcom,pre-scaling = <1 3>`（1/3 分压）
 - 换算：`mV = code * 1.875 V * 3 / 4096`（ADC5 Gen3 参考 1.875 V）
 
-## ADC5 Gen3 读取时序（Linux `qcom-spmi-adc5-gen3.c`）
+## ESP 菜单的 USB 供电检测
 
-1. 轮询 `0x45`(HS) 直到 `0x01`（ready）
-2. 读 7 字节配置 `0x4F..0x55`（SID/PERPH_CH/TIMER/DIG_PARAM/FAST_AVG/CH_SEL/DELAY）
-3. 改 `SID`、`PERPH_CH=0x80`（请求位）、`TIMER=0x01`（立即）、`CH_SEL=通道`
-4. 写 `0xE5 = 0x01` 触发转换
-5. 轮询 `0x46`(STATUS1) 的 `BIT0`(EOC)，最长 500 ms
-6. 读 `0x5C/0x5D` 小端原始码
-7. 清 `0x4A=1`、`0x50=0`、`0xE5=1`
+菜单通过 PMK8550 的 SDAM0（SID 0，基址 0x9000）读取 PM8550B（SID 7）的 USB_SNS_V_16 通道 0x11。启动判断不访问热监测用的 SDAM1。每次测量丢弃切换通道后的首笔，使用第二笔。旧版电池 DXE 的单次采样和顶栏缓存不参与启动决定。
 
-监听模式（中断）在 UEFI 里不实现，用轮询。
+1. 等待 HS（0x45）就绪且 CONV_REQ（0xE5）归零。若通道 0 的旧结果仍在，先按第 4 步清除。
+2. 每笔都重新写入 0x4F 至 0x55 的配置，设置 PERPH_CH 为 0x80，选用立即转换，再向 0xE5 写入 1。与 Android 的电压采样一致，指定绝对校准、1360 抽取、单样本和最短稳定时间。USB_SNS_V_16 使用 1/16 分压和 0x70E4 满量程。
+3. 检查 0x46 的故障位和 0x4A 的通道 0 完成位。读回 0x5C 与 0x5D 的小端结果。遇到转换故障，使用 0x4E 应答故障并拒绝本轮数据。
+4. 向 0x4B 写入 1，向 0x50 写入 0，再向 0xE5 写入 1。等待请求被处理并确认通道 0 完成位已清零。
+5. 确认请求通道空闲后恢复 0x52、0x53、0x55 中本次调整的位。保留其余位，不额外触发转换。未能确认空闲时停止恢复并拒绝当前测量。
+
+握手和清除各限时 15 毫秒，转换各限时 50 毫秒，另计 SPMI 访问时间。菜单遇到超时或异常不使用历史电压。时序依据 [Linux ADC5 Gen3 驱动](https://github.com/torvalds/linux/blob/master/drivers/iio/adc/qcom-spmi-adc5-gen3.c) 和 [寄存器定义](https://github.com/torvalds/linux/blob/master/include/linux/iio/adc/qcom-adc5-gen3-common.h)。
 
 ## UEFI 侧实现
 

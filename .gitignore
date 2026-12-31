@@ -2,3 +2,4 @@ Build/
 *.o
 *.obj
 __pycache__/
+/Artifacts/*-esp-*gb/

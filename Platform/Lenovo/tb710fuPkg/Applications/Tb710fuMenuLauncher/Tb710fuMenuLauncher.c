@@ -5,12 +5,14 @@
   to load the external menu application from the ESP:
     \EFI\TB710FU\MENU.EFI
   so the menu UI can be updated on the ESP without repacking boot_a.
-  Falls back to \EFI\BOOT\BOOTAA64.EFI (GRUB) if the external menu is absent.
+  Only the Linux profile falls back to GRUB if the external menu is absent.
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 
 #include <Uefi.h>
+#include <Tb710fuAndroidHandoff.h>
+#include <Protocol/PartitionInfo.h>
 #include <Library/ArmLib.h>
 #include <Library/BaseLib.h>
 #include <Library/CacheMaintenanceLib.h>
@@ -26,8 +28,6 @@
 #include <Protocol/SimpleFileSystem.h>
 
 #define TB_LAUNCHER_LOG_ADDR  0x81CE4300ULL
-#define TB_ANDROID_REQ_ADDR   0x81CE4400ULL
-#define TB_ANDROID_REQ_MAGIC  0x544E4441524F414CULL
 #define TB_CHARGER_MODE_ADDR  0x81CE4500ULL
 #define TB_CHARGER_MODE_MAGIC 0x4745524843415247ULL  /* "CHARGERG" */
 
@@ -214,6 +214,26 @@ Tb710fuBootLinux (
   );
 
 STATIC
+BOOLEAN
+IsInternalEsp (
+  IN EFI_HANDLE  Handle
+  )
+{
+  EFI_PARTITION_INFO_PROTOCOL  *Info;
+  EFI_DEVICE_PATH_PROTOCOL     *Dp;
+
+  if (EFI_ERROR (gBS->HandleProtocol (Handle, &gEfiPartitionInfoProtocolGuid, (VOID **)&Info)) ||
+      (Info->Type != PARTITION_TYPE_GPT) || (Info->System != 1)) {
+    return FALSE;
+  }
+  Dp = DevicePathFromHandle (Handle);
+  return (Dp != NULL) && (DevicePathType (Dp) == MESSAGING_DEVICE_PATH) &&
+         (DevicePathSubType (Dp) == MSG_UFS_DP) &&
+         (DevicePathNodeLength (Dp) == sizeof (UFS_DEVICE_PATH)) &&
+         (((UFS_DEVICE_PATH *)Dp)->Lun == 0);
+}
+
+STATIC
 EFI_STATUS
 LoadEspImage (
   IN EFI_HANDLE  ParentImage,
@@ -242,6 +262,9 @@ LoadEspImage (
   }
 
   for (Index = 0; Index < Count; Index++) {
+    if (!IsInternalEsp (Handles[Index])) {
+      continue;
+    }
     Status = gBS->HandleProtocol (
                     Handles[Index],
                     &gEfiSimpleFileSystemProtocolGuid,
@@ -271,10 +294,58 @@ LoadEspImage (
     if (EFI_ERROR (Status)) {
       continue;
     }
+    FreePool (Handles);
     return gBS->StartImage (ImageHandle, NULL, NULL);
   }
 
+  FreePool (Handles);
   return EFI_NOT_FOUND;
+}
+
+/** The raw Android Image has no EFI stub in this path. Notify the UFS and
+  CDC drivers before jumping so they can quiesce DMA and restore ABL state.
+**/
+STATIC
+EFI_STATUS
+ExitForAndroid (
+  IN EFI_HANDLE ImageHandle
+  )
+{
+  EFI_STATUS            Status;
+  EFI_MEMORY_DESCRIPTOR *Map;
+  UINTN                 Capacity = 0;
+  UINTN                 Bytes;
+  UINTN                 Key;
+  UINTN                 Stride;
+  UINT32                Version;
+  UINTN                 Attempt;
+
+  Status = gBS->GetMemoryMap (&Capacity, NULL, &Key, &Stride, &Version);
+  if ((Status != EFI_BUFFER_TOO_SMALL) || (Capacity == 0) ||
+      (Capacity > MAX_UINTN - SIZE_16KB)) {
+    return EFI_LOAD_ERROR;
+  }
+  Capacity += SIZE_16KB;
+  Map = AllocatePool (Capacity);
+  if (Map == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+  for (Attempt = 0; Attempt < 3; Attempt++) {
+    Bytes = Capacity;
+    Status = gBS->GetMemoryMap (&Bytes, Map, &Key, &Stride, &Version);
+    if (EFI_ERROR (Status)) {
+      break;
+    }
+    Status = gBS->ExitBootServices (ImageHandle, Key);
+    if (!EFI_ERROR (Status)) {
+      return EFI_SUCCESS;
+    }
+    if (Status != EFI_INVALID_PARAMETER) {
+      break;
+    }
+  }
+  FreePool (Map);
+  return Status;
 }
 
 /** Perform the actual Android handoff from boot_a's identity-mapped FD.
@@ -284,23 +355,33 @@ LoadEspImage (
 STATIC
 VOID
 LaunchAndroidFromRequest (
-  VOID
+  IN EFI_HANDLE ImageHandle
   )
 {
-  CONST UINT64  *Req = (CONST UINT64 *)(UINTN)TB_ANDROID_REQ_ADDR;
-  CHAR8         *Log = (CHAR8 *)(UINTN)TB_LAUNCHER_LOG_ADDR;
-  UINT64         Entry;
-  UINT64         Dtb;
-  UINT64         BaseImg;
-  if (Req[2] != TB_ANDROID_REQ_MAGIC) {
+  CONST TB_ANDROID_HANDOFF *Handoff = TB_HANDOFF;
+  CHAR8  *Log = (CHAR8 *)(UINTN)TB_LAUNCHER_LOG_ADDR;
+  UINT64 Entry   = TB_REQUEST->Entry;
+  UINT64 Dtb     = TB_REQUEST->Dtb;
+  UINT64 BaseImg = TB_REQUEST->Base;
+
+  TB_REQUEST->Magic = 0;
+  if ((BaseImg != TB_ANDROID_LOAD_ADDR) || (Entry != BaseImg + 4) ||
+      (Handoff->Profile != TB_MENU_PROFILE) || (Dtb != Handoff->Dtb) ||
+      !TbAndroidRangesValid (Dtb, Handoff->DtbBytes, Handoff->InitrdStart, Handoff->InitrdEnd) ||
+      (FdtCheckHeader ((VOID *)(UINTN)Dtb) != 0) ||
+      (FdtTotalSize ((VOID *)(UINTN)Dtb) != Handoff->DtbBytes) ||
+      (CalculateCrc32 ((VOID *)(UINTN)Dtb, Handoff->DtbBytes) != Handoff->DtbCrc) ||
+      (CalculateCrc32 ((VOID *)(UINTN)Handoff->InitrdStart,
+                       Handoff->InitrdEnd - Handoff->InitrdStart) != Handoff->InitrdCrc)) {
+    AsciiSPrint (Log, 0x100, "TB710FU_LAUNCHER: invalid Android handoff\n");
     return;
   }
-  ((UINT64 *)(UINTN)TB_ANDROID_REQ_ADDR)[2] = 0;
-  Entry   = Req[0];
-  Dtb     = Req[1];
-  BaseImg = Req[3];
   AsciiSPrint (Log, 0x100,
     "TB710FU_LAUNCHER: ANDROID JUMP 0x%lx DTB 0x%lx\n", Entry, Dtb);
+
+  if (EFI_ERROR (ExitForAndroid (ImageHandle))) {
+    return;
+  }
 
   /* If ABL marked this boot as charger-mode (power-off + VBUS), neutralize
    * androidboot.mode=charger in /chosen bootargs with an equal-length in-place
@@ -319,8 +400,6 @@ LaunchAndroidFromRequest (
         for (Pos = 0; (Pos + sizeof (Pattern) - 1) <= (UINTN)Len; Pos++) {
           if (CompareMem (Args + Pos, Pattern, sizeof (Pattern) - 1) == 0) {
             CopyMem (Args + Pos + sizeof ("androidboot.mode=") - 1, "normal ", 7);
-            AsciiSPrint (Log, 0x100,
-              "TB710FU_LAUNCHER: androidboot.mode=charger -> normal\n");
             break;
           }
         }
@@ -328,13 +407,14 @@ LaunchAndroidFromRequest (
     }
   }
 
-  /* Clean the ESP-loaded kernel (36 MiB), DTB and ramdisk/initrd to PoC */
-  WriteBackDataCacheRange ((VOID *)(UINTN)BaseImg, 0x2400000U);
-  WriteBackDataCacheRange ((VOID *)(UINTN)Dtb, 0x200000U);
-  WriteBackDataCacheRange ((VOID *)(UINTN)0xB751C000ULL, 0xB00000U);
+  /* Clean this boot's actual DTB and initrd, which vary across Android builds. */
+  WriteBackDataCacheRange ((VOID *)(UINTN)BaseImg, TB_ANDROID_LOAD_MAX);
+  WriteBackDataCacheRange ((VOID *)(UINTN)Dtb, (UINTN)Handoff->DtbBytes);
+  WriteBackDataCacheRange ((VOID *)(UINTN)Handoff->InitrdStart, (UINTN)(Handoff->InitrdEnd - Handoff->InitrdStart));
   ArmDataMemoryBarrier ();
   ArmInvalidateInstructionCache ();
   ArmDataMemoryBarrier ();
+  ArmDisableInterrupts ();
   ArmDisableMmu ();
   Tb710fuBootLinux (Entry, Dtb);
 }
@@ -356,10 +436,21 @@ UefiMain (
   ((UINT64 *)(UINTN)TB_CHARGER_MODE_ADDR)[0] =
     MenuPonIsCharger (Log, 0x100) ? TB_CHARGER_MODE_MAGIC : 0ULL;
   /* Clear any stale Android handoff request from a previous boot cycle */
-  ((UINT64 *)(UINTN)TB_ANDROID_REQ_ADDR)[2] = 0;
+  ZeroMem (TB_REQUEST, sizeof (*TB_REQUEST));
   Status = LoadEspImage (ImageHandle, L"\\EFI\\TB710FU\\MENU.EFI");
-  LaunchAndroidFromRequest ();
+  if (TB_REQUEST->Magic == TB_ANDROID_REQ_MAGIC) {
+    LaunchAndroidFromRequest (ImageHandle);
+    return EFI_ABORTED;
+  }
 
+#if TB710FU_MACOS
+  AsciiSPrint (Log, 0x100, "TB710FU_LAUNCHER: macOS menu returned %r\n", Status);
+  return EFI_ERROR (Status) ? Status : EFI_ABORTED;
+#else
+  if (Status != EFI_NOT_FOUND) {
+    return EFI_ERROR (Status) ? Status : EFI_ABORTED;
+  }
   AsciiSPrint (Log, 0x100, "TB710FU_LAUNCHER: MENU.EFI returned %r, fallback BOOTAA64.EFI\n", Status);
   return LoadEspImage (ImageHandle, L"\\EFI\\BOOT\\BOOTAA64.EFI");
+#endif
 }

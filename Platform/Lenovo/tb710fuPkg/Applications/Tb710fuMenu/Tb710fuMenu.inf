@@ -16,7 +16,7 @@
 
 [Sources]
   Tb710fuMenu.c
-  Tb710fuMenuConfig.c
+  Tb710fuTarget.c
   Tb710fuMenuUi.c
 
 [Packages]
@@ -30,11 +30,13 @@
   BaseMemoryLib
   DebugLib
   DevicePathLib
+  FdtLib
   IoLib
   MemoryAllocationLib
   PcdLib
   PrintLib
   Tb710fuBootSlotLib
+  Tb710fuPmicLib
   TimerLib
   UefiApplicationEntryPoint
   UefiBootServicesTableLib
@@ -42,6 +44,8 @@
   UefiRuntimeServicesTableLib
 
 [Protocols]
+  gEfiLoadedImageProtocolGuid
+  gEfiBlockIoProtocolGuid
   gEfiGraphicsOutputProtocolGuid    ## CONSUMES
   gEfiSerialIoProtocolGuid          ## CONSUMES
   gEfiSimpleFileSystemProtocolGuid  ## CONSUMES
@@ -56,6 +60,9 @@
   gEfiFileInfoGuid
 
 [FixedPcd]
+  gTb710fuPkgTokenSpaceGuid.PcdAdc5Base
+  gTb710fuPkgTokenSpaceGuid.PcdAdc5Sid
+  gTb710fuPkgTokenSpaceGuid.PcdPmicChargerSid
   gTb710fuPkgTokenSpaceGuid.PcdMenuTimeoutSeconds
   gTb710fuPkgTokenSpaceGuid.PcdUiLanguageChinese
 

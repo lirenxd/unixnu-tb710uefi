@@ -4,7 +4,7 @@
   为什么自写：
     本仓库不携带任何厂商二进制。Mu-Silicium 的 UFSDxe 属于闭源高通组件，
     因此这里直接按 UFSHCI 2.0/3.x 寄存器语义实现最小可用的读写通道，
-    使“读分区表 / 定位双系统槽位 / 写 GPT 属性”不依赖外部 blob。
+    提供 LUN0 ESP 和 misc BCB 访问，LUN4 仅用于 GPT 诊断。
 
   实现范围：
     - 复位并使能主机控制器（HCE、HCS.UCRDY）；
@@ -719,7 +719,7 @@ UfsWriteBlocks (
     return EFI_INVALID_PARAMETER;
   }
   Dev = UFS_LUN_FROM_BIO (This);
-  if (!mUfs->AllowWrite) {
+  if (!mUfs->AllowWrite || (Dev->Lun != 0) || Dev->Media.ReadOnly) {
     return EFI_WRITE_PROTECTED;
   }
   if (MediaId != Dev->Media.MediaId) {
@@ -1114,7 +1114,7 @@ UfsExitBootServices (
 }
 
 /**
-  擦掉设备路径里的 UFS 节点并安装协议。
+  初始化 UFS 并为每个 LUN 安装设备路径与块设备协议。
 **/
 EFI_STATUS
 EFIAPI
@@ -1180,9 +1180,7 @@ InitializeTb710fuUfs (
   (VOID)UfsWakeActive ();
   MicroSecondDelay (10000);
 
-  // 探测 LUN 4（boot_a/boot_b/vendor_boot_b 所在 A/B GPT）与 LUN 0（misc BCB 所在用户 GPT），
-  // 分别发布到专用协议 gTb710fuUfsLun4ProtocolGuid / gTb710fuUfsLun0ProtocolGuid，
-  // 避免 PartitionDxe/FatDxe 扫描全部安卓分区。
+  // LUN4 exposes read-only diagnostics. PartitionDxe discovers the ESP on LUN0.
   {
     STATIC CONST UINT8  ProbeLuns[2] = { 4, 0 };
     UINTN               ProbeIdx;
@@ -1245,8 +1243,8 @@ InitializeTb710fuUfs (
       Dev->Media.RemovableMedia   = FALSE;
       Dev->Media.MediaPresent     = TRUE;
       Dev->Media.LogicalPartition = FALSE;
-      Dev->Media.ReadOnly         = !mUfs->AllowWrite;
-      Dev->Media.WriteCaching     = TRUE;
+      Dev->Media.ReadOnly         = !mUfs->AllowWrite || (Lun != 0);
+      Dev->Media.WriteCaching     = !Dev->Media.ReadOnly;
       Dev->Media.BlockSize        = BlockSize;
       Dev->Media.IoAlign          = 4;
       Dev->Media.LastBlock        = LastLba;
@@ -1261,33 +1259,26 @@ InitializeTb710fuUfs (
       {
         /* Publish a UFS messaging device path so PartitionDxe/FatDxe can
          * enumerate partitions (incl. ESP on LUN0) and BDS can boot them. */
-        typedef struct {
-          EFI_DEVICE_PATH_PROTOCOL  Header;
-          UINT16                    VendorId;
-          UINT16                    Reserved;
-          UINT8                     Lun[8];
-        } TB_UFS_DP;
-
-        UINTN       DpSize = sizeof (TB_UFS_DP) + 4;
+        UINTN       DpSize = sizeof (UFS_DEVICE_PATH) + 4;
         UINT8      *DpBuf  = AllocateZeroPool (DpSize);
-        TB_UFS_DP  *Udp;
+        UFS_DEVICE_PATH  *Udp;
 
         if (DpBuf == NULL) {
           DEBUG ((DEBUG_ERROR, "Tb710fuUfs: LUN%u alloc device path failed\n", Lun));
           continue;
         }
 
-        Udp = (TB_UFS_DP *)DpBuf;
+        Udp = (UFS_DEVICE_PATH *)DpBuf;
         Udp->Header.Type       = MESSAGING_DEVICE_PATH;
         Udp->Header.SubType    = MSG_UFS_DP;
-        Udp->Header.Length[0]  = (UINT8)(sizeof (TB_UFS_DP) & 0xFF);
-        Udp->Header.Length[1]  = (UINT8)(sizeof (TB_UFS_DP) >> 8);
-        Udp->Lun[0]            = Lun;
+        Udp->Header.Length[0]  = (UINT8)(sizeof (UFS_DEVICE_PATH) & 0xFF);
+        Udp->Header.Length[1]  = (UINT8)(sizeof (UFS_DEVICE_PATH) >> 8);
+        Udp->Lun               = Lun;
 
-        DpBuf[sizeof (TB_UFS_DP)]     = END_DEVICE_PATH_TYPE;
-        DpBuf[sizeof (TB_UFS_DP) + 1] = END_ENTIRE_DEVICE_PATH_SUBTYPE;
-        DpBuf[sizeof (TB_UFS_DP) + 2] = 4;
-        DpBuf[sizeof (TB_UFS_DP) + 3] = 0;
+        DpBuf[sizeof (UFS_DEVICE_PATH)]     = END_DEVICE_PATH_TYPE;
+        DpBuf[sizeof (UFS_DEVICE_PATH) + 1] = END_ENTIRE_DEVICE_PATH_SUBTYPE;
+        DpBuf[sizeof (UFS_DEVICE_PATH) + 2] = 4;
+        DpBuf[sizeof (UFS_DEVICE_PATH) + 3] = 0;
 
         Dev->Handle = NULL;
         Status = gBS->InstallMultipleProtocolInterfaces (

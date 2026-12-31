@@ -1072,6 +1072,8 @@ DrawTextCentered (
 // ------------------------- 矢量图标绘制（抗锯齿 SDF） -------------------------
 //
 
+#if TB710FU_MACOS
+#else
 // 抗锯齿实心椭圆（Center=Cx,Cy，半轴 Rx,Ry，Alpha 0..255）
 STATIC
 VOID
@@ -1141,6 +1143,7 @@ DrawTux (
   FillEllipseAA (S, Cx, Cy - 14 * U / 100, 8 * U / 100, 4 * U / 100, 0x00F5B823U, 255U);
 }
 
+#endif
 STATIC
 VOID
 DrawHeroEmblem (
@@ -1187,8 +1190,13 @@ DrawHeroEmblem (
   StrokeCircleArcAA (S, Cx, Cy, (Radius - 2) * 256, 384, FALSE, 0, 0x004F7FB8U, 210U);
   StrokeCircleArcAA (S, Cx, Cy, (Radius - 8) * 256, 160, FALSE, 0, 0x0093C5FDU, 70U);
 
+#if TB710FU_MACOS
+  DrawCapsuleAA (S, Cx - 28, Cy - 30, Cx + 28, Cy + 30, 1280, UI_COLOR_ACCENT_SOFT, 255U);
+  DrawCapsuleAA (S, Cx + 28, Cy - 30, Cx - 28, Cy + 30, 1280, UI_COLOR_TEXT, 255U);
+#else
   // 居中 Linux Tux 企鹅徽标（深色圆盘上用亮身深腹反色）
   DrawTux (S, Cx, Cy + 4, 105, 0x00E6F2FFU, 0x00263142U);
+#endif
 }
 
 STATIC
@@ -1204,8 +1212,13 @@ DrawCardIcon (
 {
   switch (Icon) {
     case UI_ICON_UNIXNU:
+#if TB710FU_MACOS
+      DrawCapsuleAA (S, Cx - 26, Cy - 28, Cx + 26, Cy + 28, 1280, Color, 255U);
+      DrawCapsuleAA (S, Cx + 26, Cy - 28, Cx - 26, Cy + 28, 1280, BlendRgb (Color, UI_COLOR_TEXT, 70U), 255U);
+#else
       // Linux Tux 企鹅（经典黑身白腹 + 橙黄喙脚）
       DrawTux (S, Cx, Cy, 90, 0x001B2430U, 0x00FFFFFFU);
+#endif
       break;
 
     case UI_ICON_ANDROID:
@@ -1521,7 +1534,11 @@ DrawHeroHeaderInternal (
   IN CONST TB710FU_UI_SURFACE  *S
   )
 {
+#if TB710FU_MACOS
+  CONST CHAR16  *Brand = L"UniXNU";
+#else
   CONST CHAR16  *Brand = L"Linux";
+#endif
   CONST CHAR16  *Sub   = L"Lenovo TB710FU · UEFI 多系统引导";
   UINT32        BrandW = MeasureText (Brand, FONT_TITLE);
   UINT32        SubW   = MeasureText (Sub, FONT_SMALL);
@@ -2329,7 +2346,8 @@ UiRenderCharger (
       AsciiSPrint (Buf, sizeof (Buf), "%d.%dW", (INT32)(Tenths / 10U), (INT32)(Tenths % 10U));
       ChgAaText (Surface, Buf, Cx + WattH / 4, RowY, WattH, CHG_COL_SUBTEXT);
     } else {
-      ChgAaText (Surface, "--W", Cx + WattH / 4, RowY, WattH, CHG_COL_SUBTEXT);
+      // The SDF atlas has no minus glyph.
+      DrawTextCentered (Surface, L"--W", Cx + WattH / 4, RowY, CHG_COL_SUBTEXT, FONT_SMALL);
     }
     BlitRect (Surface, Rx, Ry, Rw, Rh);
   }

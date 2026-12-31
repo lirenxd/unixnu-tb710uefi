@@ -28,8 +28,7 @@
   #   提供 SPMI v7 仲裁器 APID 发现与 PMIC 寄存器只读访问。
   Tb710fuPmicLib|Include/Library/Tb710fuPmicLib.h
 
-  ##  @libraryclass  TB710FU A/B 槽位读写
-  #   读写 GPT 分区属性中的 SLOT_ACTIVE 位并重算 CRC，提供临时切槽记录。
+  ##  @libraryclass  TB710FU GPT diagnostics and maintenance BCB.
   Tb710fuBootSlotLib|Include/Library/Tb710fuBootSlotLib.h
 
   ##  @libraryclass  TB710FU QUP SPI 主控
@@ -42,9 +41,6 @@
 
 [Guids]
   gTb710fuPkgTokenSpaceGuid = { 0x0F1D4F70, 0xB0C3, 0x4538, { 0xB7, 0xFC, 0x65, 0xC6, 0x13, 0xBB, 0x2D, 0x2A } }
-
-  ## 一次性切槽记录变量（用于“临时切槽”自动还原）
-  gTb710fuOneShotSlotVariableGuid = { 0x4C6F2A19, 0x8D57, 0x4C0E, { 0x9B, 0x21, 0x7E, 0x33, 0x5A, 0x48, 0xF2, 0x10 } }
 
   ## 内置 Novatek NT36532 触控固件 FV FREEFORM 文件 GUID
   gTb710fuTouchFirmwareFileGuid = { 0x6F2A8B41, 0x9C3D, 0x4E17, { 0xA8, 0x52, 0x1D, 0x74, 0x9E, 0x3C, 0xB0, 0x53 } }
@@ -65,10 +61,10 @@
   ## 物理按键协议（菜单直接轮询，不依赖 ConSplitter）
   gTb710fuKeyProtocolGuid = { 0xEFCE7BDE, 0xD696, 0x493A, { 0x95, 0x12, 0x0F, 0xC1, 0xA0, 0xC7, 0x91, 0x11 } }
 
-  ## 专用 UFS LUN4 BlockIo 协议（仅供 A/B 切槽使用，避免 PartitionDxe/FatDxe 扫描全部安卓分区）
+  ## UFS LUN4 BlockIo for read-only GPT diagnostics.
   gTb710fuUfsLun4ProtocolGuid = { 0x6B41D2E9, 0x9F14, 0x4C32, { 0xA8, 0x25, 0x71, 0x0F, 0x4E, 0xB3, 0x92, 0x04 } }
 
-  ## 专用 UFS LUN0 BlockIo 协议（仅供 misc BCB 读写使用，避免 PartitionDxe/FatDxe 扫描全部用户分区）
+  ## UFS LUN0 BlockIo for the ESP and misc BCB.
   gTb710fuUfsLun0ProtocolGuid = { 0x8E3A5C14, 0x2D7B, 0x4A91, { 0x91, 0x6F, 0x3C, 0x42, 0x5A, 0x88, 0xD1, 0x00 } }
 
   ## UFS bBootLunEn（Attribute 0x00）只读诊断协议（单槽模式不再切换 Boot LUN）

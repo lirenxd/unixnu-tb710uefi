@@ -15,6 +15,10 @@
 
 import logging
 import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "Tools"))
+from boot_profile import BootProfile
 
 from edk2toolext.environment import shell_environment
 from edk2toolext.environment.uefi_build import UefiBuilder
@@ -38,8 +42,10 @@ class CommonPlatform ():
     WorkspaceRoot = os.environ.get("TB710FU_WORKSPACE") or os.path.abspath(
         os.path.join(os.path.dirname(_here), "..", "..", ".."))
     PackagesPath = (
+        ".",
         "Platforms/Lenovo",
         "Common/Mu",
+        "Common/Mu/MsGraphicsPkg",
         "Common/Mu_OEM_Sample",
         "Mu_Basecore",
         "Silicon/Qualcomm",
@@ -104,7 +110,7 @@ class SettingsManager (UpdateSettingsManager, SetupSettingsManager, PrEvalSettin
         return build_these_packages
 
     def GetPlatformDscAndConfig (self) -> tuple:
-        return ("tb710fuPkg/tb710fu.dsc", {})
+        return ("tb710fuPkg/tb710fu.dsc", BootProfile.configured().definitions)
 
     def GetName (self):
         return "tb710fu"
@@ -148,6 +154,8 @@ class PlatformBuilder (UefiBuilder, BuildSettingsManager):
 
     def SetPlatformEnv (self):
         logging.debug ("PlatformBuilder SetPlatformEnv")
+        for key, value in BootProfile.configured().definitions.items():
+            self.env.SetValue("BLD_*_" + key, value, "TB710FU boot profile")
 
         binaries_dir = os.path.join(CommonPlatform.WorkspaceRoot, "Binaries", "tb710fu")
         use_binaries = os.path.isdir(binaries_dir) and not self.NoBinaries

@@ -37,6 +37,7 @@
   UefiBootServicesTableLib
 
 [Protocols]
+  gEfiPartitionInfoProtocolGuid      ## CONSUMES
   gEfiSimpleFileSystemProtocolGuid   ## CONSUMES
 
 [Depex]

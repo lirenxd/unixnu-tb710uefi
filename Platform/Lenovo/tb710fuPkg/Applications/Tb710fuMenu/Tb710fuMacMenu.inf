@@ -1,0 +1,73 @@
+##
+# TB710FU 中文设置界面
+#
+# 说明：本应用编译为独立 EFI 放 ESP \EFI\TB710FU\MENU.EFI，由 boot_a 内的
+# Tb710fuMenuLauncher 加载；BDS 的 PcdBootManagerMenuFile GUID 由 Launcher 复用。
+#
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = Tb710fuMacMenu
+  FILE_GUID                      = A74E5C31-9B02-4F8D-8C1E-3B6D2A9F4107
+  MODULE_TYPE                    = UEFI_APPLICATION
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = UefiMain
+
+[Sources]
+  Tb710fuMenu.c
+  Tb710fuTarget.c
+  Tb710fuMenuUi.c
+
+[Packages]
+  UniXNUPkg/UniXNUPkg.dec
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  tb710fuPkg/tb710fuPkg.dec
+  QcomPkg/QcomPkg.dec
+
+[LibraryClasses]
+  UniXNULib
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  DevicePathLib
+  FdtLib
+  IoLib
+  MemoryAllocationLib
+  PcdLib
+  PrintLib
+  Tb710fuBootSlotLib
+  Tb710fuPmicLib
+  TimerLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+  UefiRuntimeServicesTableLib
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiLoadedImageProtocolGuid
+  gUniXNULoaderProtocolGuid
+  gEfiGraphicsOutputProtocolGuid    ## CONSUMES
+  gEfiSerialIoProtocolGuid          ## CONSUMES
+  gEfiSimpleFileSystemProtocolGuid  ## CONSUMES
+  gTb710fuKeyProtocolGuid           ## CONSUMES
+  gTb710fuTouchProtocolGuid         ## CONSUMES
+  gTb710fuBatteryProtocolGuid       ## CONSUMES
+  gTb710fuPanelPowerProtocolGuid    ## CONSUMES
+  gTb710fuUfsBootLunProtocolGuid    ## CONSUMES
+  gQcomScmProtocolGuid              ## CONSUMES
+
+[Guids]
+  gEfiFileInfoGuid
+
+[FixedPcd]
+  gTb710fuPkgTokenSpaceGuid.PcdAdc5Base
+  gTb710fuPkgTokenSpaceGuid.PcdAdc5Sid
+  gTb710fuPkgTokenSpaceGuid.PcdPmicChargerSid
+  gTb710fuPkgTokenSpaceGuid.PcdMenuTimeoutSeconds
+  gTb710fuPkgTokenSpaceGuid.PcdUiLanguageChinese
+
+[Depex]
+  TRUE

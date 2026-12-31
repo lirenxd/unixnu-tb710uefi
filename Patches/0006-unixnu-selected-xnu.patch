@@ -1,0 +1,134 @@
+Subject: [PATCH] UniXNULib: boot only the configured XNU entry on the selected volume
+
+--- a/package/UniXNUPkg/Include/Library/UniXNULib.h
++++ b/package/UniXNUPkg/Include/Library/UniXNULib.h
+@@ -44,4 +44,20 @@
+   IN UNIXNU_HOST  Host
+   );
+
++/** Validate only the default XNU entry on this ESP. */
++EFI_STATUS
++EFIAPI
++UniXNUCheckXnu (
++  IN EFI_HANDLE Volume,
++  OUT INTN *Timeout OPTIONAL
++  );
++
++/** Start only the selected XNU payload, without an EFI/Linux fallback. */
++EFI_STATUS
++EFIAPI
++UniXNUStartXnu (
++  IN EFI_HANDLE ImageHandle,
++  IN EFI_HANDLE Volume
++  );
++
+ #endif
+--- a/package/UniXNUPkg/Library/UniXNULib/Config.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Config.c
+@@ -1490,6 +1490,8 @@
+     }
+   } else if ((Default != NULL) && (Default->Type == TomlInteger) && ((UINTN)Default->Integer < Config->EntryCount)) {
+     Config->DefaultIndex = (UINTN)Default->Integer;
++  } else {
++    ConfigError (Config, "an explicit and valid boot.default is required");
+   }
+ }
+
+@@ -1523,6 +1525,97 @@
+   ApplyRoot (Config, Root);
+   TomlFree (Root);
+   return TRUE;
++}
++
++// The board has one picker. Never run an EFI/action default, search
++// other disks or skip a confirmation prompt. Parse once per menu image.
++STATIC UNIXNU_CONFIG mSelected;
++
++EFI_STATUS
++EFIAPI
++UniXNUCheckXnu (
++  IN EFI_HANDLE Volume,
++  OUT INTN *Timeout OPTIONAL
++  )
++{
++  STATIC BOOLEAN Attempted;
++  STATIC BOOLEAN Prepared;
++  UNIXNU_ENTRY *Entry;
++  CHAR16 *Tree;
++  BOOLEAN HasTree;
++
++  if (Volume == NULL) {
++    return EFI_INVALID_PARAMETER;
++  }
++  if (!Attempted) {
++    Attempted = TRUE;
++    UniXNULogInit ();
++    Prepared = TryVolume (&mSelected, Volume);
++  }
++  if (!Prepared || (mSelected.Volume != Volume) || (mSelected.Error[0] != 0) ||
++      (mSelected.DefaultIndex >= mSelected.EntryCount)) {
++    return EFI_NOT_FOUND;
++  }
++  Entry = &mSelected.Entries[mSelected.DefaultIndex];
++  if ((Entry->Type != UniXNUEntryXnu) || (Entry->Confirm != NULL) ||
++      (Entry->Path == NULL) || (Entry->Volume != Volume) || Entry->KextConfigError ||
++      (Entry->Initrd == NULL) || (Entry->Args == NULL) || (StrLen (Entry->Args) >= 1024)) {
++    return EFI_UNSUPPORTED;
++  }
++  if (!UniXNUFileExists (Volume, Entry->Path) ||
++      !UniXNUFileExists (Volume, Entry->Initrd)) {
++    return EFI_NOT_FOUND;
++  }
++  Tree = CatSPrint (NULL, L"%s.adt", Entry->Path);
++  if (Tree == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++  HasTree = UniXNUFileExists (Volume, Tree);
++  FreePool (Tree);
++  if (!HasTree) {
++    return EFI_NOT_FOUND;
++  }
++  if (Timeout != NULL) {
++    *Timeout = mSelected.Timeout;
++  }
++  return EFI_SUCCESS;
++}
++
++EFI_STATUS
++EFIAPI
++UniXNUStartXnu (
++  IN EFI_HANDLE ImageHandle,
++  IN EFI_HANDLE Volume
++  )
++{
++  UNIXNU_ENTRY Entry;
++  UNIXNU_INJECT_STATS Stats;
++  EFI_STATUS Status;
++
++  if (ImageHandle == NULL) {
++    return EFI_INVALID_PARAMETER;
++  }
++  Status = UniXNUCheckXnu (Volume, NULL);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++  Entry = mSelected.Entries[mSelected.DefaultIndex];
++  // A returning loader is a failure. Do not publish slices or inject
++  // drivers a second time on retry.
++  {
++    STATIC BOOLEAN Injected;
++    if (!Injected) {
++      Injected = TRUE;
++      UniXNUPublishSlices (&mSelected);
++      ZeroMem (&Stats, sizeof (Stats));
++      UniXNUInjectDrivers (ImageHandle, &mSelected, &Stats);
++      UniXNUInjectAcpi (&mSelected, &Stats);
++    }
++  }
++  gBS->SetWatchdogTimer (0, 0, 0, NULL);
++  UniXNULog ("TB710FU: starting macOS via DarwinBoot");
++  Status = UniXNUBootEntry (ImageHandle, &mSelected, &Entry);
++  return EFI_ERROR (Status) ? Status : EFI_ABORTED;
+ }
+
+ VOID

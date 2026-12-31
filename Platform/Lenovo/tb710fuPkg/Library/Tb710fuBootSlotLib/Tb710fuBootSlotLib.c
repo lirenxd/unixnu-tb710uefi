@@ -73,7 +73,7 @@ PartitionNameToAscii (
 {
   UINTN Index;
 
-  for (Index = 0; (Index + 1 < BufferSize) && (Name[Index] != 0); Index++) {
+  for (Index = 0; (Index < 36) && (Index + 1 < BufferSize) && (Name[Index] != 0); Index++) {
     Buffer[Index] = (CHAR8)Name[Index];
   }
   Buffer[Index] = '\0';
@@ -90,7 +90,7 @@ IsAbPartition (
   OUT UINT8       *Slot
   )
 {
-  CHAR8  Ascii[40];
+  CHAR8  Ascii[37];
   UINTN  Len;
   UINTN  Index;
 
@@ -256,7 +256,7 @@ ReadGptHeader (
     return EFI_VOLUME_CORRUPTED;
   }
 
-  if ((Header->SizeOfPartitionEntry < sizeof (EFI_PARTITION_ENTRY)) ||
+  if ((Header->SizeOfPartitionEntry != sizeof (EFI_PARTITION_ENTRY)) ||
       (Header->SizeOfPartitionEntry > MAX_GPT_ENTRY_SIZE) ||
       (Header->NumberOfPartitionEntries == 0) ||
       (Header->NumberOfPartitionEntries > MAX_GPT_ENTRIES))
@@ -341,10 +341,7 @@ IsEntriesCrcValid (
 }
 
 /**
-  判断一块磁盘是否适合承载系统槽位。
-
-  只接受内置、已就绪的整盘：U 盘上的同名 A/B 分区或 misc 不能接管
-  GPT 切换与 BCB 写入。
+  Only use embedded, present whole disks for diagnostics and the maintenance BCB.
 **/
 STATIC
 BOOLEAN
@@ -408,6 +405,7 @@ InspectDisk (
     return EFI_VOLUME_CORRUPTED;
   }
 
+  ZeroMem (Info, sizeof (*Info));
   CountA  = 0;
   CountB  = 0;
   ActiveA = 0;
@@ -419,6 +417,12 @@ InspectDisk (
     }
     if (!IsAbPartition (Entries[Index].PartitionName, &Slot)) {
       continue;
+    }
+    // ABL uses the exact boot entry. Other A/B partitions can have different flags.
+    if (CompareMem (Entries[Index].PartitionName, L"boot_a", sizeof (L"boot_a")) == 0) {
+      Tb710fuObserveBoot (&Info->Boot[TB710FU_SLOT_A], Entries[Index].Attributes);
+    } else if (CompareMem (Entries[Index].PartitionName, L"boot_b", sizeof (L"boot_b")) == 0) {
+      Tb710fuObserveBoot (&Info->Boot[TB710FU_SLOT_B], Entries[Index].Attributes);
     }
     if (Slot == TB710FU_SLOT_A) {
       CountA++;
@@ -472,118 +476,13 @@ LocateSlotDiskHandles (
     *ProtoGuid = &gTb710fuUfsLun4ProtocolGuid;
     return EFI_SUCCESS;
   }
-  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, HandleCount, Handles);
-  if (!EFI_ERROR (Status) && (*HandleCount > 0)) {
-    *ProtoGuid = &gEfiBlockIoProtocolGuid;
-    return EFI_SUCCESS;
-  }
   return EFI_NOT_FOUND;
 }
-
-EFI_STATUS
-EFIAPI
-Tb710fuSlotDetectUefiSlot (
-  OUT UINT8  *UefiSlot
-  )
-{
-  EFI_STATUS                 Status;
-  EFI_HANDLE                 *Handles;
-  UINTN                      HandleCount;
-  UINTN                      Index;
-  EFI_BLOCK_IO_PROTOCOL      *BlockIo;
-  EFI_DISK_IO_PROTOCOL       *DiskIo;
-  EFI_PARTITION_TABLE_HEADER Header;
-  EFI_PARTITION_ENTRY        *Entries;
-  UINTN                      EntriesSize;
-  UINTN                      EntryIndex;
-  UINT8                      Slot;
-  UINT8                      Found;
-  UINT8                      Buffer[4096];
-  CHAR8                      NameAscii[36];
-
-  EFI_GUID                   *ProtoGuid;
-
-  if (UefiSlot == NULL) {
-    return EFI_INVALID_PARAMETER;
-  }
-  *UefiSlot = TB710FU_SLOT_UNKNOWN;
-
-  Status = LocateSlotDiskHandles (&HandleCount, &Handles, &ProtoGuid);
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-
-  Found = 0;
-  for (Index = 0; Index < HandleCount; Index++) {
-    if (EFI_ERROR (gBS->HandleProtocol (Handles[Index], ProtoGuid, (VOID **)&BlockIo))) {
-      continue;
-    }
-    if (!IsUsableDisk (BlockIo)) {
-      continue;
-    }
-    DiskIo = NULL;
-    (VOID)gBS->HandleProtocol (Handles[Index], &gEfiDiskIoProtocolGuid, (VOID **)&DiskIo);
-    if (EFI_ERROR (ReadGptHeader (DiskIo, BlockIo, 1, &Header))) {
-      continue;
-    }
-    if (!IsGptHeaderCrcValid (&Header)) {
-      continue;
-    }
-    if (EFI_ERROR (ReadEntries (DiskIo, BlockIo, &Header, &Entries, &EntriesSize))) {
-      continue;
-    }
-    if (!IsEntriesCrcValid (&Header, Entries, EntriesSize)) {
-      FreePool (Entries);
-      continue;
-    }
-
-    for (EntryIndex = 0; EntryIndex < Header.NumberOfPartitionEntries; EntryIndex++) {
-      if (!IsAbPartition (Entries[EntryIndex].PartitionName, &Slot)) {
-        continue;
-      }
-      PartitionNameToAscii (Entries[EntryIndex].PartitionName, NameAscii, sizeof (NameAscii));
-      if (AsciiStrCmp (NameAscii, (Slot == TB710FU_SLOT_A) ? "boot_a" : "boot_b") != 0) {
-        continue;
-      }
-      if (EFI_ERROR (GptReadBytes (DiskIo, BlockIo, MultU64x32 (Entries[EntryIndex].StartingLBA, BlockIo->Media->BlockSize),
-                                   sizeof (Buffer), Buffer))) {
-        continue;
-      }
-      //
-      // 1) 裸 FV 头（偏移 0x28 为 _FVH）
-      // 2) Android boot v4 封装的本 UEFI 镜像（kernel_size < 4 MiB 且 ramdisk_size == 0；
-      //    原厂 Android 内核 > 15 MiB，不会误判）
-      //
-      if (CompareMem (Buffer + 40, "_FVH", 4) == 0) {
-        Found |= (Slot == TB710FU_SLOT_A) ? 0x1 : 0x2;
-      } else if (CompareMem (Buffer, "ANDROID!", 8) == 0) {
-        UINT32  KernelSize  = ReadUnaligned32 ((CONST UINT32 *)(Buffer + 8));
-        UINT32  RamdiskSize = ReadUnaligned32 ((CONST UINT32 *)(Buffer + 12));
-        if ((KernelSize > 0) && (KernelSize < 4U * 1024U * 1024U) && (RamdiskSize == 0)) {
-          Found |= (Slot == TB710FU_SLOT_A) ? 0x1 : 0x2;
-        }
-      }
-    }
-    FreePool (Entries);
-  }
-  FreePool (Handles);
-
-  if (Found == 0x1) {
-    *UefiSlot = TB710FU_SLOT_A;
-    return EFI_SUCCESS;
-  }
-  if (Found == 0x2) {
-    *UefiSlot = TB710FU_SLOT_B;
-    return EFI_SUCCESS;
-  }
-  return EFI_NOT_FOUND;
-}
-
 
 /**
   写 Android bootloader_message（BCB）到 misc 分区。
   保留结构体其余字节，只清 command/status 并按参数填写。
-  TB710FU 上 misc 位于 UFS LUN 0，按 LUN 0 -> LUN 4 -> 通用 BlockIo 顺序查找。
+  TB710FU 上只允许访问 UFS LUN0 的 misc。
 **/
 EFI_STATUS
 EFIAPI
@@ -595,7 +494,6 @@ Tb710fuBootSlotWriteBcb (
   EFI_STATUS                 Status;
   EFI_HANDLE                 *Handles;
   UINTN                      HandleCount;
-  UINTN                      ProtoIdx;
   UINTN                      Index;
   EFI_BLOCK_IO_PROTOCOL      *BlockIo;
   EFI_DISK_IO_PROTOCOL       *DiskIo;
@@ -607,94 +505,86 @@ Tb710fuBootSlotWriteBcb (
   UINT8                      *Buffer;
   CHAR8                      NameAscii[36];
   BOOLEAN                    Found;
-  EFI_GUID                   *SearchGuids[3];
 
   if (Command == NULL) {
     return EFI_INVALID_PARAMETER;
   }
 
-  SearchGuids[0] = &gTb710fuUfsLun0ProtocolGuid;
-  SearchGuids[1] = &gTb710fuUfsLun4ProtocolGuid;
-  SearchGuids[2] = &gEfiBlockIoProtocolGuid;
+  Found       = FALSE;
+  StartLba    = 0;
+  Handles     = NULL;
+  HandleCount = 0;
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gTb710fuUfsLun0ProtocolGuid, NULL, &HandleCount, &Handles);
+  if (EFI_ERROR (Status) || (Handles == NULL)) {
+    return EFI_NOT_FOUND;
+  }
 
-  Found    = FALSE;
-  StartLba = 0;
-  Status   = EFI_NOT_FOUND;
-
-  for (ProtoIdx = 0; ProtoIdx < ARRAY_SIZE (SearchGuids) && !Found; ProtoIdx++) {
-    Handles     = NULL;
-    HandleCount = 0;
-    if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, SearchGuids[ProtoIdx], NULL, &HandleCount, &Handles)) ||
-        (HandleCount == 0) || (Handles == NULL))
+  for (Index = 0; Index < HandleCount && !Found; Index++) {
+    if (EFI_ERROR (gBS->HandleProtocol (Handles[Index], &gTb710fuUfsLun0ProtocolGuid, (VOID **)&BlockIo))) {
+      continue;
+    }
+    if (!IsUsableDisk (BlockIo)) {
+      continue;
+    }
+    DiskIo = NULL;
+    (VOID)gBS->HandleProtocol (Handles[Index], &gEfiDiskIoProtocolGuid, (VOID **)&DiskIo);
+    if (EFI_ERROR (ReadGptHeader (DiskIo, BlockIo, 1, &Header)) ||
+        EFI_ERROR (ReadEntries (DiskIo, BlockIo, &Header, &Entries, &EntriesSize)))
     {
       continue;
     }
-
-    for (Index = 0; Index < HandleCount && !Found; Index++) {
-      if (EFI_ERROR (gBS->HandleProtocol (Handles[Index], SearchGuids[ProtoIdx], (VOID **)&BlockIo))) {
+    if (!IsGptHeaderCrcValid (&Header) ||
+        !IsEntriesCrcValid (&Header, Entries, EntriesSize))
+    {
+      FreePool (Entries);
+      continue;
+    }
+    for (EntryIndex = 0; EntryIndex < Header.NumberOfPartitionEntries; EntryIndex++) {
+      if (IsZeroGuid (&Entries[EntryIndex].PartitionTypeGUID)) {
         continue;
       }
-      if (!IsUsableDisk (BlockIo)) {
-        continue;
-      }
-      DiskIo = NULL;
-      (VOID)gBS->HandleProtocol (Handles[Index], &gEfiDiskIoProtocolGuid, (VOID **)&DiskIo);
-      if (EFI_ERROR (ReadGptHeader (DiskIo, BlockIo, 1, &Header)) ||
-          EFI_ERROR (ReadEntries (DiskIo, BlockIo, &Header, &Entries, &EntriesSize)))
-      {
-        continue;
-      }
-      if (!IsGptHeaderCrcValid (&Header) ||
-          !IsEntriesCrcValid (&Header, Entries, EntriesSize))
-      {
-        FreePool (Entries);
-        continue;
-      }
-      for (EntryIndex = 0; EntryIndex < Header.NumberOfPartitionEntries; EntryIndex++) {
-        if (IsZeroGuid (&Entries[EntryIndex].PartitionTypeGUID)) {
+      PartitionNameToAscii (Entries[EntryIndex].PartitionName, NameAscii, sizeof (NameAscii));
+      if (AsciiStrCmp (NameAscii, "misc") == 0) {
+        if ((Entries[EntryIndex].StartingLBA < Header.FirstUsableLBA) ||
+            (Entries[EntryIndex].EndingLBA > Header.LastUsableLBA) ||
+            (Entries[EntryIndex].EndingLBA < Entries[EntryIndex].StartingLBA) ||
+            (MultU64x32 (Entries[EntryIndex].EndingLBA - Entries[EntryIndex].StartingLBA + 1, BlockIo->Media->BlockSize) < 4096))
+        {
           continue;
         }
-        PartitionNameToAscii (Entries[EntryIndex].PartitionName, NameAscii, sizeof (NameAscii));
-        if (AsciiStrCmp (NameAscii, "misc") == 0) {
-          if ((Entries[EntryIndex].EndingLBA < Entries[EntryIndex].StartingLBA) ||
-              (MultU64x32 (Entries[EntryIndex].EndingLBA - Entries[EntryIndex].StartingLBA + 1, BlockIo->Media->BlockSize) < 4096))
-          {
-            continue;
-          }
-          StartLba = Entries[EntryIndex].StartingLBA;
-          Found    = TRUE;
-          break;
-        }
+        StartLba = Entries[EntryIndex].StartingLBA;
+        Found    = TRUE;
+        break;
       }
-      FreePool (Entries);
-      if (!Found) {
-        continue;
-      }
-
-      Buffer = AllocateZeroPool (4096);
-      if (Buffer == NULL) {
-        FreePool (Handles);
-        return EFI_OUT_OF_RESOURCES;
-      }
-
-      Status = GptReadBytes (DiskIo, BlockIo, MultU64x32 (StartLba, BlockIo->Media->BlockSize), 4096, Buffer);
-      if (!EFI_ERROR (Status)) {
-        // command[32] @0, status[32] @32, recovery[768] @64
-        ZeroMem (Buffer, 64 + 768);
-        AsciiStrnCpyS ((CHAR8 *)Buffer, 32, Command, 31);
-        if (RecoveryArgs != NULL) {
-          AsciiStrnCpyS ((CHAR8 *)Buffer + 64, 768, RecoveryArgs, 767);
-        }
-        Status = GptWriteBytes (DiskIo, BlockIo, MultU64x32 (StartLba, BlockIo->Media->BlockSize), 4096, Buffer);
-        if (!EFI_ERROR (Status) && (BlockIo->FlushBlocks != NULL)) {
-          Status = BlockIo->FlushBlocks (BlockIo);
-        }
-      }
-      FreePool (Buffer);
+    }
+    FreePool (Entries);
+    if (!Found) {
+      continue;
     }
 
-    FreePool (Handles);
+    Buffer = AllocateZeroPool (4096);
+    if (Buffer == NULL) {
+      FreePool (Handles);
+      return EFI_OUT_OF_RESOURCES;
+    }
+
+    Status = GptReadBytes (DiskIo, BlockIo, MultU64x32 (StartLba, BlockIo->Media->BlockSize), 4096, Buffer);
+    if (!EFI_ERROR (Status)) {
+      // command[32] @0, status[32] @32, recovery[768] @64
+      ZeroMem (Buffer, 64 + 768);
+      AsciiStrnCpyS ((CHAR8 *)Buffer, 32, Command, 31);
+      if (RecoveryArgs != NULL) {
+        AsciiStrnCpyS ((CHAR8 *)Buffer + 64, 768, RecoveryArgs, 767);
+      }
+      Status = GptWriteBytes (DiskIo, BlockIo, MultU64x32 (StartLba, BlockIo->Media->BlockSize), 4096, Buffer);
+      if (!EFI_ERROR (Status) && (BlockIo->FlushBlocks != NULL)) {
+        Status = BlockIo->FlushBlocks (BlockIo);
+      }
+    }
+    FreePool (Buffer);
   }
+
+  FreePool (Handles);
 
   if (!Found) {
     return EFI_NOT_FOUND;

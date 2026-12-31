@@ -30,7 +30,6 @@
   UefiRuntimeServicesTableLib
 
 [Protocols]
-  gEfiBlockIoProtocolGuid
   gEfiDiskIoProtocolGuid
   gTb710fuUfsLun4ProtocolGuid
   gTb710fuUfsLun0ProtocolGuid

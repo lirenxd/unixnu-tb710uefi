@@ -1,158 +1,74 @@
-# unixnu-tb710uefi — 单槽 + ESP 全内核引导（Rayalexs/tb710uefi）
+# TB710FU UEFI 双系统引导
 
-联想 **TB710FU**（小新 Pad Pro GT，SM8650Q-AB / pineapple / topaz）的 **UEFI 固件**。
-本分支 fork 自 [limingerf/unixnu-tb710uefi](https://github.com/limingerf/unixnu-tb710uefi)
-（`4c8a60c`），基于 [Project-Silicium/Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium)
-的 EDK2 基座，但**已把上游的「A/B 双槽切换 + KernelSU 模块回票」整套工作机制替换为
-「单槽常驻 + 引导内核全放 ESP + 第一级引导阶段关机充电 + 免解锁 AVB 链」**。
+联想小新 Pad Pro GT，SM8650Q-AB。Android 始终保留。构建时选定 Linux 或 macOS，设备开机时只显示两个系统。两个版本都从 A 槽加载 UEFI，在内置 UFS LUN0 的 GPT EFI 系统分区（ESP）读取菜单和启动文件。
 
-> 权威机制说明与内存握手地址见 [`docs/SINGLE-SLOT-ESP-BOOT.md`](docs/SINGLE-SLOT-ESP-BOOT.md)。
-> `feat/single-slot-esp-boot` 分支已在 TB710FU（8 GiB，仅 A 槽可启动、Bootloader 上锁）
-> 真机完成 **Android / Linux / 关机充电** 三条路径端到端验证。
+| 编译选择 | 第一项和倒计时目标 | 第二项 | 固件组件 |
+| --- | --- | --- | --- |
+| `TB710FU_OS=macos` | macOS，经 UniXNU 和 DarwinBoot | Android | 32 MiB 对齐的 DarwinBoot，支持 16 KiB XNU 和 LZMA |
+| `TB710FU_OS=linux` | Linux，经 ARM64 GRUB | Android | GRUB 入口，无 DarwinBoot 依赖 |
 
-## 与旧 `main` 的机制差异
+**新固件属于离线候选。** 上游 [76d7a53](https://github.com/limingerf/unixnu-tb710uefi/commit/76d7a530c90ce948c91e8deb050ccaf1cfb53942) 的 [单槽实测记录](docs/SINGLE-SLOT-ESP-BOOT.md) 对应当时的 Android、Linux 和充电环境。新菜单、12 GiB 交接及 macOS 启动链需要分别实测。仓库原有的 `Artifacts/SILICIUM_UEFI.fd` 与 `Artifacts/12gb/` 是历史构建。请使用本次构建输出的整套文件。
 
-| 维度 | 旧 `main` | 本main（已删除切槽） |
-|---|---|---|
-| 启动槽 | `boot_b` 固件 ↔ `boot_a` 安卓来回切槽 | **始终 A 槽启动**，不切槽、不碰 GPT / `bBootLunEn` |
-| 选系统 | `DoSlotSwitch()` 改 TypeGUID + `bBootLunEn` + 冷复位 | **直接内存交棒**：同一次启动内跳内核入口，无重启 |
-| 安卓侧 | KernelSU 模块 `Android/ksu-module` 回票 | **已删除该模块，不需要任何安卓侧组件** |
-| 切槽代码 | `Tb710fuSlotDxe`、`Tb710fuSlotSetActive()`、`resetslot` 菜单/串口、UFS `SetBootLun` | **全部删除**；`Tb710fuBootSlotLib` 只保留只读查询与 misc BCB 写入 |
-| `boot_a` | 安卓内核在 `boot_a`，UEFI FD 在 `boot_b` | **只放第一级引导**（4 KiB 占位 + 112 B Shim + 3 MiB FD，gzip 15.2→1.23 MiB，AVB 基线不变） |
-| 内核/菜单 | 各自随 `boot_a`/`boot_b` 刷写 | **全部放 ESP**：`ANDROID.IMG`、`MENU.EFI`、GRUB、Arch 内核/initrd/DTB；改菜单只换 ESP 文件 |
-| 关机充电 | 依赖 ABL / 安卓 charger | **第一级引导接管**：SDAM PON 判据 + Linux 样式 UEFI 充电 UI |
-| Bootloader | 需解锁或改 vbmeta | **全程上锁免解锁**：沿用 testkey AVB 链重签 `boot_a` |
+## 从源码选择系统
 
-**改动原因**：本机硬前提只能从 A 槽启动，上游双槽机制在 A 槽写 UEFI 后选安卓切到 B 槽会直接黑屏；
-且双槽闭环依赖安卓侧回票模块。本分支把「选哪个系统」从分区表写操作降级为内存中的内核加载与交棒。
-
-## 工作状态
-
-| 项目 | 状态 |
-|---|---|
-| 两段式引导（112 B `SamePkgBootShim` + 3 MiB 第一级 FD @ `0xA7100000`） | ✅ **实机验证**：4 字节 `ldr/str` 拷贝（Shim 槽仅 4 B 对齐），保留 ABL `x0=DTB` / `x30` |
-| ESP 外置菜单 `MENU.EFI`（3 s 倒计时中文菜单，SDF 抗锯齿中文字库） | ✅ **实机验证**：日常更新只需替换 `\EFI\TB710FU\MENU.EFI` |
-| 原厂安卓从 ESP 直接交棒（`\EFI\TB710FU\ANDROID.IMG` → `0x90000000`） | ✅ **实机验证**：ADB 在线；位置无关 ARM64 Image，不切槽、不重启、不碰 GPT |
-| Linux 从 ESP GRUB 启动（`\EFI\BOOT\BOOTAA64.EFI` → Arch 内核/initrd/DTB） | ✅ **实机验证**：GRUB `timeout=0` 隐藏菜单，默认 3 s 超时进 Arch |
-| 引导阶段关机充电（PMK8550 SDAM_5/6 PON 判据 + Linux 样式充电 UI） | ✅ **实机验证**：关机插电进充电 UI；真实功率 `--W`；长按电源 2 s 回菜单、拔电 4 s 关机；交棒安卓时等长中和 `androidboot.mode=charger` |
-| 免解锁 AVB testkey 链（锁 BL 更新 `boot_a`） | ✅ **实机验证**：`unlocked:no` / `flash.locked=1` / `verifiedbootstate=green` |
-| 显示（复用 ABL 扫描输出发布 GOP，3200×2000 / 32bpp，静默启动） | ✅ **实机验证** |
-| 电池 / 充电功率（PMK8550 `SID 0` + PM8550B `SID 7`，真实 USB 输入功率） | ✅ **实机验证** |
-| 触控（NT36532 轮询，TLMM GPIO Bit-Bang SPI4 + 内置 FV 固件兜底） | ✅ 内置 `novatek_nt36532_fw.bin` |
-| 面板电源 / 背光（i2c6：AW37504 + SY7758 探测） | ✅ **实机验证** |
-| 按键（SPMI 采样 + SimpleTextIn/InputEx） | ✅ **实机验证** |
-| UFS LUN 4（自写 UFSHCI + SMMU `SID 0x60` + WLUN `0xD0` 唤醒） | ✅ 发布 `DevicePath` + `BlockIo`，支撑 ESP SimpleFileSystem 与 misc BCB；只读 `bBootLunEn` 诊断 |
-| USB CDC-ACM 串口（`VID 0x1209 / PID 0x0001`，`TB710FUUEFI001`） | ✅ **实机验证**：`diag` 输出 ABL 交接现场，`boot`/`android` 等命令 |
-| 一键进入 EDL 9008（SCM `0x01FD9000` bit 0 + PSCI） | ✅ **实机验证** |
-
-## 引导链
-
-```
-上电 → XBL → ABL 加载 boot_a（Android boot v4 / AVB testkey 链）
-  → BaseImage BL → 112B SamePkgBootShim（4 字节拷贝 3MiB FD 到 0xA7100000）
-  → 第一级 FD: Tb710fuMenuLauncher（BDS PcdBootManagerMenuFile 自动执行）
-      ├─ SDAM_5/6 PON 判关机充电 → 0x81CE4500 标志 → ESP MENU.EFI 充电 UI（不引导 Linux）
-      ├─ 加载 \EFI\TB710FU\MENU.EFI（3s 中文菜单）
-      │    ├─ Linux → \EFI\BOOT\BOOTAA64.EFI (GRUB) → Arch 内核/initrd/DTB (ESP)
-      │    └─ Android → \EFI\TB710FU\ANDROID.IMG → 0x90000000 → 写 0x81CE4400 请求 → 返回第一级 FD
-      └─ LaunchAndroidFromRequest: 中和 charger bootargs + cache clean + ArmDisableMmu → 跳 0x90000004
-```
-
-- **免解锁原理**：`vbmeta_a` 的 `boot` 链公钥为 testkey RSA4096 SHA-1 `2597c218…`；
-  `pack_boot_a_esp_android.py` 继承设备 AVB 基线（`SHA256_RSA4096`、salt `b344ddc1…`、
-  rollback `1736035200`、三条 prop）用同一 testkey 重签 `boot_a`，锁着的 ABL 验签通过。
-  详见 `docs/SINGLE-SLOT-ESP-BOOT.md` §8。
-- **Recovery 与切槽已废止**：`ACTION_RECOVERY` 返回 `EFI_UNSUPPORTED`，`resetslot` 返回
-  `resetslot: retired (single-slot ESP boot)`，工具页原「重设 A/B 槽位」卡片标记「已移除」。
-
-## ESP 文件布局
-
-| ESP 路径 | 用途 |
-|---|---|
-| `\EFI\TB710FU\MENU.EFI` | 独立中文菜单 + 关机充电 UI（日常改菜单只换此文件） |
-| `\EFI\TB710FU\ANDROID.IMG` | 原厂 ARM64 Image（约 35.6 MiB，从自有设备生产 `boot_a` 提取） |
-| `\EFI\BOOT\BOOTAA64.EFI` | GRUB（`timeout=0` + `timeout_style=hidden`），加载 Arch 内核/initrd/DTB |
-| `\EFI\TB710FU\tb-charger.cpio.gz` 等 | Linux 充电 UI 电量基准相关文件 |
-
-## 目录
-
-```
-Platform/Lenovo/tb710fuPkg/       包本体（DSC/FDF/DEC、驱动、菜单、字库、触控固件）
-  Applications/Tb710fuMenu/        ESP 外置中文菜单 + SDF 字库 + 关机充电 UI + AndroidHandoff.S
-  Applications/Tb710fuMenuLauncher/ boot_a 第一级加载器（ESP MENU.EFI / 安卓交棒 / 关机充电判据）
-  Drivers/Tb710fuHandoffDxe/       ABL DTB/initrd/KPMF 现场诊断
-  Drivers/                         Display / Touch / KeyInput / Battery / Ufs / Cdc
-  Library/Tb710fuBootSlotLib/      只读槽位查询 + misc BCB 写入（无切槽写路径）
-  SamePkgBootShim.S/.bin           112B 4 字节拷贝 Shim
-  pack_boot_a_esp_android.py       boot_a 单槽第一级引导打包 + AVB 重签
-docs/SINGLE-SLOT-ESP-BOOT.md       单槽 / ESP 全内核 / 关机充电 / 免解锁机制详解
-Scripts/                           构建与字体生成
-```
-
-上游的 `Android/ksu-module/`、`Drivers/Tb710fuSlotDxe/` 已在本分支删除。
-
-## 构建
-
-依赖 Mu-Silicium / `UniXNU/uefi-sheng@66421cb7` EDK2 基座与 Clang（clang 18.1.3 已验证）：
+[手动构建工作流](.github/workflows/build-uefi.yml) 提供 `os` 与 `ram` 两个参数。命令行默认是 `linux` 和 `8`。为 12 GiB 原机显式指定两个参数。下面两条命令按需求任选一条。
 
 ```sh
-podman run --rm -v "$PWD/work_disk/uefi-sheng-ci":/repo:z localhost/mu-builder bash -c '
-set -e; ln -sf /usr/bin/python3 /usr/local/bin/python; cd /repo
-export WORKSPACE=/repo EDK_TOOLS_PATH=/repo/Mu_Basecore/BaseTools
-export PACKAGES_PATH="/repo:/repo/Platforms/Lenovo:/repo/Common/Mu:/repo/Common/Mu_OEM_Sample:/repo/Mu_Basecore:/repo/Silicon/Qualcomm:/repo/Silicon/Silicium"
-export CONF_PATH=/repo/Conf PYTHONPATH=/repo/Mu_Basecore/BaseTools/Source/Python
-export PATH="/usr/bin:$EDK_TOOLS_PATH/BinWrappers/PosixLike:$EDK_TOOLS_PATH/Source/C/bin:$PATH"
-python3 -B Mu_Basecore/BaseTools/Source/Python/build/build.py \
-  -p tb710fuPkg/tb710fu.dsc -a AARCH64 -t CLANGPDB -b DEBUG \
-  -D TB710FU_RAM_GIB=8 -D TB710FU_ENABLE_UFS=0 \
-  -D FD_BASE=0xA7100000 -D FD_SIZE=0x300000 -D FD_BLOCKS=0x300 \
-  -D ENABLE_SECUREBOOT=0 -D DEVICE_MODEL=0 -D MEMORY_PROTECTION=TRUE -D SHIP_MODE=FALSE \
-  -D BUILDID_STRING=tb710fu-handoff -n 8'
+TB710FU_OS=macos TB710FU_RAM_GIB=12 bash Scripts/build.sh
+TB710FU_OS=linux TB710FU_RAM_GIB=12 bash Scripts/build.sh
 ```
 
-产出 `SILICIUM_UEFI.fd`（3 MiB）与独立 `MENU.EFI`。
+8 GiB 版本使用 `TB710FU_RAM_GIB=8`。本地构建需设置 `MU_ROOT` 和 `LLVM_BIN`。按工作流准备以下依赖。
 
-## 打包、部署与回退
+- [uefi-sheng](https://github.com/UniXNU/uefi-sheng/tree/66421cb7bb5694843aec8de1ca3d1de4c20cca38) 及其子模块，在 Mu_Basecore 应用基座的 `Resources/MuPatches/Gic-Spurious.patch`，构建 BaseTools 并准备 Conf。工具链使用 Clang、LLD、LLVM 和 Python 3.11 以上版本。
+- 仅 macOS 需要 [DarwinBoot](https://github.com/UniXNU/DarwinBoot/tree/65b337aa6589121f6cea8305eef38aaa5d839146) 和 [UniXNU](https://github.com/UniXNU/UniXNU/tree/0c1bac3d51a3009dca1708b15a5198f4b43d057a)。分别应用 `Patches/0002-darwinboot-lzma-kernel.patch` 和 `Patches/0006-unixnu-selected-xnu.patch`。将打好补丁的 `DarwinBootPkg`、`package/UniXNUPkg` 放到 `MU_ROOT` 下。历史菜单补丁 0003 与 0005 不参与构建。
+- [BootProfile](Platform/Lenovo/tb710fuPkg/Tools/boot_profile.py) 同时为 shell、Stuart、EDK2 和 CI 提供系统与 RAM 的选择。输出到 `Artifacts/<os>-esp-<ram>gb/`，包括 `SILICIUM_UEFI.fd`、`BootShim.bin`、`MENU.EFI` 和 `profile.json`。脚本核对内存表、驱动集、EFI 架构和目标。FD 与菜单的系统和内存规格必须一致。
+
+## ESP 与原机系统
+
+```text
+boot_a                              UEFI 的 Android v4 启动容器
+vendor_boot_a + init_boot_a + dtbo_a  保持与原厂 Android 内核匹配
+ESP/
+  EFI/TB710FU/MENU.EFI               两版共有，菜单与 FD 配套
+  EFI/TB710FU/ANDROID.IMG            原厂 ARM64 Image，不能放整个 boot_a
+  EFI/BOOT/BOOTAA64.EFI              仅 Linux 版，独立 GRUB
+  EFI/UniXNU/unixnu.toml             仅 macOS 版
+  EFI/UniXNU/Payloads/               仅 macOS 版
+    kernel.macho                     LZMA 压缩的 arm64e 预链接文件集
+    kernel.macho.adt
+    kernel.macho.gpuaddon
+    kernel.macho.trustcache
+    kernel.macho.vroot
+    scratch-data.img                 原有 Data 稀疏种子
+```
+
+ESP 只存引导文件。macOS 根系统和持久化数据仍使用内核启动参数指定的分区。固件不决定 ESP 的分区号或大小，也不会自动创建、缩小或格式化分区。已有 `unixnu` 的机器要核对根镜像、持久化窗口和日志预留。只改变分区末端会改变 Data 的寻址。
+
+[菜单与配置](docs/MENU_CONFIG.md)说明默认项、失效处理和串口命令。[交接说明](docs/BOOT_TARGETS.md)列出 Android 交接和维护操作。正常引导不切 A/B 槽，不改 GPT 和 `bBootLunEn`。更换系统方案时应同步更换启动容器和 ESP 文件。
+
+## 生成离线候选
+
+[prepare_esp.py](Scripts/prepare_esp.py) 适配已识别的原厂 Android v4 输入。它从备份取出 Image，将同次构建的 192 字节 Mu BootShim 与 3 MiB FD 组成独立容器，回读后输出 `boot_a.unsigned.img`、`ESP/` 和 `manifest.json`。它不会获取系统、安装系统、签名或写盘。旧的 `pack_boot_a_esp_android.py` 只用于其特定的 KPMF 模板。
+
+macOS 需要同一次 16 KiB 预链接的 `build-result.json`、带长度的 LZMA 内核和已配齐的 UniXNU 目录。内核、种子、配置和原厂备份均由本地提供。
 
 ```sh
-# 1) 打包 boot_a 第一级引导（需要外部工具与自有设备 AVB 私钥/备份，见下）
-python3 -B Platform/Lenovo/tb710fuPkg/pack_boot_a_esp_android.py <UEFI_FD> <OUTPUT_BOOT_A_IMG>
-
-# 2) 首次固化 boot_a（Arch/Linux 内直写，写后必须回读 SHA-256 校验）
-dd if=<OUTPUT_BOOT_A_IMG> of=/dev/disk/by-partlabel/boot_a bs=1M conv=fsync status=none
-sha256sum /dev/disk/by-partlabel/boot_a
-
-# 3) 把菜单与原厂安卓内核放到 ESP
-cp MENU.EFI /boot/efi/EFI/TB710FU/MENU.EFI
-cp ANDROID.IMG /boot/efi/EFI/TB710FU/ANDROID.IMG
+python3 -B Scripts/prepare_esp.py --firmware Artifacts/macos-esp-12gb \
+  --stock-boot "$STOCK/boot_a.img" --unixnu "$PRIVATE/EFI/UniXNU" \
+  --kernel-result "$PRELINK/build-result.json" --output "$PRIVATE/macos-stage"
 ```
 
-`pack_boot_a_esp_android.py` 的外部输入可用环境变量覆盖：
-`TB710FU_ROOT` / `TB710FU_LIVE_BOOT_A` / `TB710FU_PACKER` / `TB710FU_AVBTOOL` / `TB710FU_AVB_KEY`。
-需要 `MultiBootKernelPatcher`、`avbtool.py`、与设备 AVB 公钥匹配的 RSA4096 私钥以及本机生产
-`boot_a` 备份作为布局/AVB 模板。**本仓库不分发生产 `boot_a`、原厂安卓内核镜像或 AVB 私钥**。
-提取方式见 `docs/SINGLE-SLOT-ESP-BOOT.md` §7。
+Linux 需要能自行找到配置和 Linux 系统的 ARM64 GRUB。
 
-日常改菜单或内核只需替换 ESP 文件，不刷 `boot_a`、不进 EDL；回退只需刷回刷机前生产 `boot_a` 备份。
+```sh
+python3 -B Scripts/prepare_esp.py --firmware Artifacts/linux-esp-12gb \
+  --stock-boot "$STOCK/boot_a.img" --grub "$PRIVATE/BOOTAA64.EFI" \
+  --output "$PRIVATE/linux-stage"
+```
 
-## 菜单与串口命令
+生成的 `boot_a.unsigned.img` 不能直接刷入。各机型需按实际 AVB 描述符、原分区表和回退条件另行安排部署。
 
-- 默认 3 s 倒计时进 Linux；主菜单：`Linux` / `Android` / `Fastboot` / `高级工具` / `重启` / `关机`。
-- 高级工具：`Fastbootd`（仅写 `boot-fastboot` BCB，不切槽）、`EDL 9008`、`系统信息`、`串口诊断`、`关机`、`已移除（无 A/B 切槽）`。
-- 串口 CDC-ACM（`1209:0001`，115200 8N1）：`boot` | `android` | `fastbootd` | `fastboot` | `recovery`（已废止） | `edl` | `diag` | `slot`（只读） | `resetslot`（已废止） | `reboot` | `shutdown` | `help`。
+## 来源与许可
 
-## 已知限制
-
-- 当前实机验证配置为 **8 GiB** 机型；12 GiB 内存表需另行核对。
-- 仅适用于 A 槽单槽启动、Bootloader 上锁且 AVB testkey 链匹配的设备；B 槽机型不适用。
-- Recovery 启动项已废止；如需 recovery 请通过 ESP 侧 Linux/GRUB 或外部工具。
-- 上游 `docs/` 中部分旧文档（如 `MENU_CONFIG.md`、`BOOT_TARGETS.md`）仍描述 `main` 的双槽机制，
-  以本 README 与 `docs/SINGLE-SLOT-ESP-BOOT.md` 为准。
-
-## 参考与许可
-
-- 上游项目：[limingerf/unixnu-tb710uefi](https://github.com/limingerf/unixnu-tb710uefi)、
-  [UniXNU/uefi-sheng](https://github.com/UniXNU/uefi-sheng)、
-  [Project-Silicium/Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium)
-- 硬件事实来源：[SpendyYT/tb710fu-linux](https://github.com/SpendyYT/tb710fu-linux)
-- 本分支新增/修改代码：BSD-2-Clause-Patent；引用的 EDK2 / Mu-Silicium 组件遵循其原始许可。
+基于 [limingerf/unixnu-tb710uefi](https://github.com/limingerf/unixnu-tb710uefi) 和 [Rayalexs 的单槽 ESP 工作](https://github.com/limingerf/unixnu-tb710uefi/pull/4)，沿用 [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) 与 [TB710FU Linux 硬件资料](https://github.com/SpendyYT/tb710fu-linux)。新增和修改的板级代码使用 BSD-2-Clause-Patent。引用组件遵循原始许可。

@@ -10,10 +10,12 @@
   Tb710fuHandoffDxe.c
 
 [Packages]
+  tb710fuPkg/tb710fuPkg.dec
   MdePkg/MdePkg.dec
   SiliciumPkg/SiliciumPkg.dec
 
 [LibraryClasses]
+  DxeServicesTableLib
   UefiDriverEntryPoint
   BaseLib
   BaseMemoryLib

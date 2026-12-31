@@ -1,7 +1,18 @@
-name: Build TB710FU UEFI (8G + 12G)
+name: Build TB710FU UEFI (Android + Linux or macOS)
 
 on:
   workflow_dispatch:
+    inputs:
+      os:
+        description: Second OS alongside Android
+        type: choice
+        options: [linux, macos]
+        default: linux
+      ram:
+        description: RAM in GiB
+        type: choice
+        options: ['8', '12']
+        default: '12'
 
 permissions:
   contents: read
@@ -12,7 +23,10 @@ concurrency:
 
 jobs:
   build:
-    name: Build 8 GiB & 12 GiB SILICIUM_UEFI.fd (32 MiB 16K DarwinBoot)
+    name: Android + ${{ inputs.os }} (esp, ${{ inputs.ram }} GiB)
+    env:
+      TB710FU_OS: ${{ inputs.os }}
+      TB710FU_RAM_GIB: ${{ inputs.ram }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -22,7 +36,18 @@ jobs:
           path: unixnu-tb710uefi
           persist-credentials: false
 
-      - name: Checkout UniXNU/uefi-sheng (Mu-Silicium base + UniXNUPkg)
+      - name: Check boot intent and A/B retry policy
+        working-directory: unixnu-tb710uefi
+        run: |
+          for test in charger_boot boot_status; do
+            cc -std=c11 -Wall -Wextra -Werror "Scripts/test_${test}.c" -o "$RUNNER_TEMP/$test"
+            "$RUNNER_TEMP/$test"
+          done
+
+      - name: Validate combination
+        run: python3 -B unixnu-tb710uefi/Platform/Lenovo/tb710fuPkg/Tools/boot_profile.py
+
+      - name: Checkout UniXNU/uefi-sheng (Mu-Silicium base)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
           repository: UniXNU/uefi-sheng
@@ -32,6 +57,7 @@ jobs:
           persist-credentials: false
 
       - name: Checkout UniXNU/DarwinBoot (32 MiB 16K-aligned)
+        if: inputs.os == 'macos'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
           repository: UniXNU/DarwinBoot
@@ -40,6 +66,7 @@ jobs:
           persist-credentials: false
 
       - name: Checkout UniXNU/UniXNU (UniXNUPkg)
+        if: inputs.os == 'macos'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
           repository: UniXNU/UniXNU
@@ -53,14 +80,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld llvm nasm acpica-tools uuid-dev build-essential python3-venv
 
-      - name: Wire DarwinBootPkg, UniXNUPkg & BaseTools
+      - name: Wire DarwinBootPkg and UniXNUPkg
+        if: inputs.os == 'macos'
         run: |
           set -euo pipefail
           git -C DarwinBoot apply --verbose "$PWD/unixnu-tb710uefi/Patches/0002-darwinboot-lzma-kernel.patch"
-          git -C UniXNU apply --verbose "$PWD/unixnu-tb710uefi/Patches/0003-unixnu-menu-tools.patch" "$PWD/unixnu-tb710uefi/Patches/0005-unixnu-skip-second-menu.patch"
-          rm -rf Mu-Silicium/DarwinBootPkg Mu-Silicium/UniXNUPkg
+          git -C UniXNU apply --verbose "$PWD/unixnu-tb710uefi/Patches/0006-unixnu-selected-xnu.patch"
           cp -a DarwinBoot/DarwinBootPkg Mu-Silicium/DarwinBootPkg
           cp -a UniXNU/package/UniXNUPkg Mu-Silicium/UniXNUPkg
+
+      - name: Build BaseTools
+        run: |
+          set -euo pipefail
+          git -C Mu-Silicium/Mu_Basecore apply "$PWD/Mu-Silicium/Resources/MuPatches/Gic-Spurious.patch"
           make -C Mu-Silicium/Mu_Basecore/BaseTools/Source/C -j"$(nproc)"
           mkdir -p Mu-Silicium/Conf
           for f in target.txt tools_def.txt build_rule.txt; do
@@ -69,24 +101,19 @@ jobs:
             fi
           done
 
-      - name: Build 8 GiB and 12 GiB SILICIUM_UEFI.fd
+      - name: Build and verify selected firmware
         run: |
           set -euo pipefail
           LLVM_BIN="$(dirname "$(command -v clang)")"
           export MU_ROOT="$PWD/Mu-Silicium"
           export LLVM_BIN
           cd unixnu-tb710uefi
-          TB710FU_RAM_GIB=8 bash ./Scripts/build.sh
-          TB710FU_RAM_GIB=12 bash ./Scripts/build.sh
+          bash ./Scripts/build.sh
 
-      - name: Upload 8G & 12G UEFI artifacts
+      - name: Upload selected profile
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
         with:
-          name: tb710fu-uefi-8g-12g-${{ github.run_id }}
-          path: |
-            unixnu-tb710uefi/Artifacts/SILICIUM_UEFI.fd
-            unixnu-tb710uefi/Artifacts/SILICIUM_UEFI.fd.sha256
-            unixnu-tb710uefi/Artifacts/12gb/SILICIUM_UEFI.fd
-            unixnu-tb710uefi/Artifacts/12gb/SILICIUM_UEFI.fd.sha256
+          name: tb710fu-${{ inputs.os }}-esp-${{ inputs.ram }}gb-${{ github.run_id }}
+          path: unixnu-tb710uefi/Artifacts/${{ inputs.os }}-esp-${{ inputs.ram }}gb/
           if-no-files-found: error
           retention-days: 7

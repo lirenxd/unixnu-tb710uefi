@@ -1,5 +1,7 @@
 # 单槽 + ESP 全内核引导 + 引导阶段关机充电
 
+> 这是上游 `76d7a53` 的 Android、Linux 和 KPMF 实测记录，保留原文供查阅。当前分支的 12 GiB、macOS、16 KiB 内核与独立 BootShim 方案见[构建与打包说明](../README.md)。本文中的部署命令和测试结论仅适用于当时的设备配置。
+
 > 本分支 `feat/single-slot-esp-boot` 相对 `main` 的**工作机制改进**，已在 TB710FU（SM8650Q-AB，
 > 仅 A 槽可启动的实机配置）上完成 Android / Linux / 关机充电三条路径端到端验证。
 > 上游 `main` 的“菜单常驻 + 模块回票”双槽闭环已在本分支**整段删除**；
@@ -83,20 +85,19 @@ salt `b344ddc1`、rollback `1736035200`、三条 prop）与生产基线一致。
 
 ## 5. 引导阶段关机充电（off-mode charging）
 
-关机插电时不进 Linux、不进普通菜单，而在第一级引导阶段显示与 Linux `tb-charger-ui` 一致的充电 UI：
+关机插电时先由第一级提供充电候选标志，再由 ESP 菜单核对启动意图与供电。详见[插电启动](MENU_CONFIG.md#插电启动)。
 
 1. **判据**：`Tb710fuMenuLauncher.c::MenuPonIsCharger()` 通过 SPMI MMIO
    （CORE `0x0C400000` / CONFIG `0x0C42D000` / OBS `0x0C440000`, stride `0x20`）
    读取 PMK8550 `SDAM_5/6`（PID `0x74`/`0x75`）全窗 `0x40..0xBF` 各 128 B，
    采用周期边界判据：最新 `RESET_TRIGGER(0x06)` 定界，边界后最早 `PON_TRIGGER(0x01)`
    命中 charger 表（`0x71C2` 等）即判关机充电。
-2. **传递**：判 charger 写 `0x81CE4500 = "CHARGERG"`；`MENU.EFI` 在 `InitGraphics()` 与协议定位后
-   拦截进 `RunUefiChargerUi()`，绝不加载菜单或引导 Linux；判 normal 则清零标志走正常菜单。
+2. **传递**　`0x81CE4500` 的 `CHARGERG` 标志仅为开机原因提示。菜单会核实本次启动的 ABL 意图和实时 USB 电压，允许按键、触摸或串口选择系统。PON 和 ABL 都要求充电时，允许首次采样未就绪的设备在 5 秒内重试。未两次确认供电就停留在菜单。充电倒计时不会启动操作系统。
 3. **UI**：`Tb710fuMenuUi.c::UiRenderCharger()` 复刻 Linux 样式（圆形进度环、绿/琥珀/红分档、
    SDF 大号数字、闪电多边形、真实功率 `--W`）；充电态以真实 USB 输入功率 `PowerMw >= 100` 为准
    （PMIC `ChargerStatus` 位段在本机不可靠），拔电检测同样要求 `PowerMw < 100` 防误关机。
 4. **按键**：50 ms 轮询，短按电源键熄/亮屏，15 s 无操作自动熄屏，
-   **长按电源 2 s** 清充电标志并冷复位进菜单，拔电持续 4 s 关机。
+   按音量键或**长按电源 2 s** 直接回菜单，恢复背光并暂停倒计时。
 5. **与安卓路径的交互**：关机插电后若用户从菜单点安卓，ABL DTB 里可能残留
    `androidboot.mode=charger`，由第 4.1 节的等长中和改为 `normal `，避免进入安卓 charger 黑屏。
 
