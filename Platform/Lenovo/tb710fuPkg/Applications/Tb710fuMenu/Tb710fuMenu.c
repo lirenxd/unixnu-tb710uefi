@@ -517,8 +517,8 @@ GetCardAction (
   )
 {
   STATIC CONST TB710FU_MENU_ACTION  Page0[6] = {
-    ACTION_BOOT,
     ACTION_ANDROID,
+    ACTION_BOOT,
     ACTION_FASTBOOT,
     ACTION_OPEN_TOOLS,
     ACTION_REBOOT,
@@ -550,37 +550,39 @@ BuildPageCards (
   BOOLEAN  Hold = Tb710fuHoldForAndroid (BootA);
 
   if (mUiState.ActivePage == 0) {
+    // 0: Android (默认)
+    if (mAndroidHandoffReady) {
+      UnicodeSPrint (mSubBuf[0], sizeof (mSubBuf[0]), L"%s",
+                     (Hold && !BootA->Unbootable) ? L"就绪 · 请先启动安卓确认 A 槽" :
+                     (mBootPath == TbMenuNormal ? L"就绪 · 默认启动" : L"就绪 · 启动安卓"));
+    } else {
+      UnicodeSPrint (mSubBuf[0], sizeof (mSubBuf[0]), L"不可用 · 检查启动项");
+    }
+    mUiState.Cards[0].Title     = L"Android";
+    mUiState.Cards[0].Subtitle  = mSubBuf[0];
+    mUiState.Cards[0].Icon      = UI_ICON_ANDROID;
+    mUiState.Cards[0].IconColor = UI_COLOR_OK;
+    mUiState.Cards[0].Tone      = mAndroidHandoffReady ? (Hold ? UI_STATUS_WARN : UI_STATUS_READY) : UI_STATUS_DIM;
+    mUiState.Cards[0].Available = mAndroidHandoffReady;
+
+    // 1: 第二系统 (macOS / Linux)
     if (Hold && mTargetReady) {
       if (BootA->Unbootable) {
-        UnicodeSPrint (mSubBuf[0], sizeof (mSubBuf[0]), L"A 槽不可用 · 请检查");
+        UnicodeSPrint (mSubBuf[1], sizeof (mSubBuf[1]), L"A 槽不可用 · 请检查");
       } else {
-        UnicodeSPrint (mSubBuf[0], sizeof (mSubBuf[0]), L"A 未确认 · 试启动计数 %u/7", BootA->Tries);
+        UnicodeSPrint (mSubBuf[1], sizeof (mSubBuf[1]), L"A 未确认 · 试启动计数 %u/7", BootA->Tries);
       }
+    } else if (!mTargetReady) {
+      UnicodeSPrint (mSubBuf[1], sizeof (mSubBuf[1]), L"不可用 · 请检查启动项");
     } else {
-      UnicodeSPrint (mSubBuf[0], sizeof (mSubBuf[0]), L"%s",
-                     !mTargetReady ? L"不可用 · 请检查启动项" :
-                     (mBootPath == TbMenuNormal ? L"就绪 · 默认启动" : L"就绪"));
+      UnicodeSPrint (mSubBuf[1], sizeof (mSubBuf[1]), L"就绪 · 启动 %s", TB_TARGET_LABEL);
     }
-    mUiState.Cards[0].Title     = TB_TARGET_LABEL;
-    mUiState.Cards[0].Subtitle  = mSubBuf[0];
-    mUiState.Cards[0].Icon      = UI_ICON_UNIXNU;
-    mUiState.Cards[0].IconColor = UI_COLOR_ACCENT_SOFT;
-    mUiState.Cards[0].Tone      = !mTargetReady ? UI_STATUS_DIM : (Hold ? UI_STATUS_WARN : UI_STATUS_READY);
-    mUiState.Cards[0].Available = mTargetReady;
-
-    // 1: Android
-    if (mAndroidHandoffReady) {
-      UnicodeSPrint (mSubBuf[1], sizeof (mSubBuf[1]), L"%s",
-                     (Hold && !BootA->Unbootable) ? L"请先启动安卓确认 A 槽" : L"就绪 · 启动安卓");
-    } else {
-      UnicodeSPrint (mSubBuf[1], sizeof (mSubBuf[1]), L"不可用 · 检查启动项");
-    }
-    mUiState.Cards[1].Title     = L"Android";
+    mUiState.Cards[1].Title     = TB_TARGET_LABEL;
     mUiState.Cards[1].Subtitle  = mSubBuf[1];
-    mUiState.Cards[1].Icon      = UI_ICON_ANDROID;
-    mUiState.Cards[1].IconColor = UI_COLOR_OK;
-    mUiState.Cards[1].Tone      = mAndroidHandoffReady ? UI_STATUS_READY : UI_STATUS_DIM;
-    mUiState.Cards[1].Available = mAndroidHandoffReady;
+    mUiState.Cards[1].Icon      = UI_ICON_UNIXNU;
+    mUiState.Cards[1].IconColor = UI_COLOR_ACCENT_SOFT;
+    mUiState.Cards[1].Tone      = !mTargetReady ? UI_STATUS_DIM : (Hold ? UI_STATUS_WARN : UI_STATUS_READY);
+    mUiState.Cards[1].Available = mTargetReady;
 
     // 2: Fastboot (Bootloader)
     UnicodeSPrint (mSubBuf[2], sizeof (mSubBuf[2]), L"%s", mSlotOk ? L"就绪 · 引导器模式" : L"不可用 · 无分区表");
@@ -700,7 +702,7 @@ FullRedraw (
 {
   mUiState.SecondsLeft = SecondsLeft;
   UnicodeSPrint (mUiState.DefaultLabel, sizeof (mUiState.DefaultLabel), L"%s",
-                 mBootPath == TbMenuChargeWindow ? L"关机充电" : TB_TARGET_LABEL);
+                 mBootPath == TbMenuChargeWindow ? L"关机充电" : L"Android");
   BuildPageCards ();
   UiRenderFull (&mSurface, &mUiState);
 }
@@ -2361,8 +2363,7 @@ UefiMain (
 
   {
     TB710FU_KEY_STATE  BootKeys;
-    BOOLEAN            ForceMenu = !mTargetReady ||
-                                   Tb710fuHoldForAndroid (&mSlotInfo.Boot[TB710FU_SLOT_A]);
+    BOOLEAN            ForceMenu = !mAndroidHandoffReady || !mAndroidSlotOk;
 
     // A charging timeout can only enter the charger. A missing image or an
     // unconfirmed slot must never turn a charging timeout into an OS boot.
@@ -2395,7 +2396,7 @@ UefiMain (
   BatteryTickMs        = 0U;
   LastSeconds          = TimeoutLeft (ElapsedMs, TimeoutMs);
   PendingConfirm       = FALSE;
-  PendingAction        = ACTION_BOOT;
+  PendingAction        = ACTION_ANDROID;
   YesSelected          = FALSE;
   DangerConfirm        = FALSE;
   mSerialRequestedBoot = FALSE;
@@ -2790,8 +2791,11 @@ UefiMain (
         }
         ElapsedMs = 0;
       } else if (mBootPath == TbMenuNormal) {
-        DEBUG ((DEBUG_INFO, "Tb710fuMenu: timeout -> %a\n", TB_TARGET_NAME));
-        (VOID)BootDefaultSystem ();
+        DEBUG ((DEBUG_INFO, "Tb710fuMenu: timeout -> android\n"));
+        (VOID)BootAndroidHandoff ();
+        if (mAndroidHandoffRequested) {
+          return EFI_SUCCESS;
+        }
       }
       RefreshHardwareStatus ();
       FullRedraw (LastSeconds);
